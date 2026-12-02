@@ -25,7 +25,7 @@ This is a development candidate, not a public 1.7 release. See the [current note
 | VST3 and CLAP | Windows 64-bit; native development build |
 | Winamp-compatible DSP | Windows 32-bit; native development build |
 | foobar2000 | Windows 32-bit and 64-bit; native development build |
-| Audio Unit, VST3, CLAP | macOS universal build target; 1.7 validation pending |
+| Audio Unit, VST3, CLAP | macOS universal candidate; 10 native tests passed, host/VoiceOver acceptance pending |
 | JSFX | Included in the Windows review ZIP; numerical validation passed, post-port REAPER acceptance pending |
 
 ## Modes and controls
@@ -71,7 +71,7 @@ Winamp-compatible hosts and foobar2000 use native Windows settings dialogs.
 
 ## Build from source
 
-See [Windows build instructions](docs/BUILDING.md) and [macOS build instructions](docs/MACOS.md). Run `BUILD_WINDOWS.bat` to build the new native Windows engine and stage verified native artifacts in `dist-native`. Run `bash BUILD_MACOS.sh` on a Mac to attempt the universal native build. Neither installs anything automatically. The preceding JSFX port passed numerical validation; the cleaned-up candidate requires fresh numerical validation plus host and realtime performance acceptance. Native and companion publication may be approved separately. See [TESTING.md](TESTING.md) for the public verification contract and the [release procedure](RELEASING.md) for validation and publication requirements.
+See [Windows build instructions](docs/BUILDING.md) and [macOS build instructions](docs/MACOS.md). Run `BUILD_WINDOWS.bat` to build the new native Windows engine and stage verified native artifacts in `dist-native`. Run `bash BUILD_MACOS.sh` on a Mac to attempt the universal native build. Neither installs anything automatically. The current JSFX candidate passed thorough numerical validation; post-port host and realtime performance acceptance remain pending. Native and companion publication may be approved separately. See [TESTING.md](TESTING.md) for the public verification contract and the [release procedure](RELEASING.md) for validation and publication requirements.
 
 ## License and contact
 
