@@ -4,6 +4,8 @@ param(
     [switch]$Thorough
 )
 $ErrorActionPreference='Stop'
+Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop
+Get-Command Get-FileHash -ErrorAction Stop | Out-Null
 $Root=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $BuildDirectory=[IO.Path]::GetFullPath($BuildDirectory)
 $Revision='8077347ccf4115567aed81400281dca57acbb0cc'
