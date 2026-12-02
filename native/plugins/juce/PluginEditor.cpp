@@ -196,7 +196,7 @@ OptiLabCoreAudioProcessorEditor::OptiLabCoreAudioProcessorEditor(OptiLabCoreAudi
     }
 
     mode_.addItem("Stream polish", 1);
-    mode_.addItem("Podcast Leveler", 2);
+    mode_.addItem("Podcast / Talk Radio", 2);
     mode_.addItem("Smooth Limiter", 3);
     mode_.setName("Mode");
     mode_.setTitle("Mode");

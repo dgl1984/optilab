@@ -20,6 +20,15 @@ namespace {
 using Fx = std::unique_ptr<ysfx_t, decltype(&ysfx_free)>;
 using State = std::unique_ptr<ysfx_state_t, decltype(&ysfx_state_free)>;
 constexpr double tolerance = 1.0e-6;
+// Keep the gate synchronized with the actual native runtime/private catalogue.
+constexpr std::size_t coreValueCount = 0
+#define OP_PARAMETER(...) + 1
+#include "OptiLabParameters.def"
+#undef OP_PARAMETER
+#define OP_INTERNAL(...) + 1
+#include "OptiLabInternalState.def"
+#undef OP_INTERNAL
+;
 int scriptMode(OptiLabCore::Mode mode) {
     return mode == OptiLabCore::Mode::StreamPolish ? 1 :
            mode == OptiLabCore::Mode::PodcastLeveler ? 0 : 2;
@@ -77,8 +86,9 @@ struct Suite {
             const float* inputs[]{left, right}; float* outputs[]{actualL, actualR};
             ysfx_process_float(fx, inputs, outputs, 2, 2, count);
             for (int i = 0; i < count; ++i) {
-                if (!std::isfinite(actualL[i]) || !std::isfinite(actualR[i]))
-                    throw std::runtime_error("Nonfinite JSFX output: " + label);
+                if (!std::isfinite(actualL[i]) || !std::isfinite(actualR[i]) ||
+                    !std::isfinite(expectedL[i]) || !std::isfinite(expectedR[i]))
+                    throw std::runtime_error("Nonfinite parity output: " + label);
                 const double dl = double(actualL[i]) - expectedL[i], dr = double(actualR[i]) - expectedR[i];
                 const double adl = std::abs(dl), adr = std::abs(dr);
                 if (adl > maximum) { maximum = adl; maximumFrame = pos + i; maximumChannel = 0; }
@@ -91,7 +101,7 @@ struct Suite {
         const auto delay = ysfx_get_pdc_delay(fx);
         report << label << '\t' << maximum << '\t' << normalized << '\t' << core.latencySamples() << '\t' << delay << '\n';
         report.flush(); ++cases;
-        if (maximum > tolerance || normalized > tolerance || core.latencySamples() != delay) {
+        if (!std::isfinite(normalized) || maximum > tolerance || normalized > tolerance || core.latencySamples() != delay) {
             ++failures;
             std::cerr << "FAIL " << label << ": max=" << maximum << ", normalized=" << normalized << ", frame=" << maximumFrame << ", channel=" << maximumChannel << '\n';
         }
@@ -113,7 +123,7 @@ struct Suite {
             const float* inputs[]{&zeroL, &zeroR}; float* outputs[]{&outL, &outR};
             ysfx_process_float(fx.get(), inputs, outputs, 2, 2, 1);
             const auto values = core.producer_.effectiveCoreValues();
-            if (values.size() != 84) throw std::runtime_error("Unexpected core value count");
+            if (values.size() != coreValueCount) throw std::runtime_error("Unexpected core value count");
             for (const auto& [key, expected] : values) {
                 const auto* actual = ysfx_find_var(fx.get(), key.c_str());
                 if (!actual || !std::isfinite(*actual) || std::abs(*actual - expected) > 1.0e-9)
@@ -126,7 +136,7 @@ struct Suite {
     void cold(double rate, double drive, int mode, double adapt, int frames,
               const std::string& signal = "mixed") {
         auto p = OptiLabCore::defaultParameters(static_cast<OptiLabCore::Mode>(mode));
-        p.autoAdaptPct = adapt; p.inputDriveDb += drive;
+        p.autoAdaptPct = adapt; p.inputDriveDb = std::clamp(p.inputDriveDb + drive, -18.0, 18.0);
         auto fx = create(rate); set(fx.get(), p);
         OptiLabCore core; core.setParameters(p); core.prepare(rate);
         const std::string label = "cold/" + signal + "/" + std::to_string(int(rate)) + "/" + std::to_string(drive) + "/" + std::to_string(mode) + "/" + std::to_string(adapt);

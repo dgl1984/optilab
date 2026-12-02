@@ -1,5 +1,50 @@
 # Changelog
 
+## 1.7.0
+
+While I've been pleased with what previous versions of Core were capable of, some regressions that escaped my attention caused the processor to gradually stray from my original design.
+
+One particularly significant mistake on my part resulted in adaptive bass restoration gradually being reduced as other forms of processing were introduced. Auto-Adapt was never intended to be a crossfade between one type of processing and another, but rather a way of progressively introducing more processing, with each stage working in conjunction with the others.
+
+Version 1.7 returns to that philosophy while building upon many of the improvements introduced along the way.
+
+### Stream polish
+
+- Improved automatic leveling, with a smoother progression from light processing to a fuller broadcast sound.
+- Restored and improved adaptive bass processing.
+- Better handling of bright or harsh recordings without sacrificing clarity.
+- Greater consistency across music, speech and mixed programming.
+
+### Podcast / Talk Radio
+
+Formerly known as Podcast Leveler, this mode has been extensively reworked.
+
+- Improved leveling of speakers and recordings with widely varying volumes.
+- A fuller, warmer sound at higher Auto-Adapt settings.
+- Improved clarity and presence that adapts to the incoming audio.
+- A wider range of sounds, from natural speech to a more pronounced broadcast presentation.
+
+### Smooth Limiter
+
+- Improved peak control while preserving musical detail and dynamics.
+- Better handling of demanding bass and percussion.
+- A wider range of limiting, from gentle mastering to more aggressive processing.
+
+### General improvements
+
+- Redesigned final output processing for cleaner results, particularly when Core is driven hard.
+- Processing efficiency and stability improvements.
+
+### Development and acknowledgments
+
+A considerable amount of my time has gone into designing, researching, testing and refining the processing in OptiLab. Much of that work involves listening, comparing different approaches, investigating why something sounds the way it does, and determining how the individual parts of the processor should work together.
+
+AI models have played a substantial role in writing the code, developing engineering solutions, analyzing results and auditing the implementation. Many of the ideas in Core have come from working collaboratively with these models, while others originated independently from either side. In many cases, the models have found more efficient ways of achieving what I set out to accomplish.
+
+I'd also like to acknowledge Victor's contributions to macOS support and accessibility. All of his work in these areas has been preserved throughout this redevelopment. Providing the widest possible compatibility across operating systems and screen readers remains a priority for me.
+
+The user guide contains a more detailed explanation of the human and AI contributions to OptiLab Core.
+
 ## 1.6.0
 
 - Improved processing performance in 64-bit VST3, CLAP and foobar2000 without changing controls or latency.

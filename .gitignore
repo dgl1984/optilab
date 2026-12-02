@@ -28,3 +28,6 @@ Desktop.ini
 /BUILD_MACOS_LOG.txt
 
 /build-windows-check.log
+
+/dist-native/
+/dist-native-staging/

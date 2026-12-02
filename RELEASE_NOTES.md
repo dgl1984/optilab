@@ -1,62 +1,19 @@
-# OptiLab Core 1.6.0
+# OptiLab Core 1.7.0 — release review candidate
 
-Version 1.6.0 improves processing performance in 64-bit VST3, CLAP and foobar2000. Podcast Leveler now uses Density's sharpest crossovers from 90% Auto-Adapt in every format. Controls and latency are unchanged.
+The new native engine is available for evaluation. This is not a release announcement.
 
-Version 1.5.0 rebuilds Core around the current engine and shared delivery limiter. It adds VST3 and updates the classic playback wrappers while keeping the same three controls: **Mode**, **Input Drive**, and **Auto-Adapt**.
+## What to listen for
 
-## Stream is now first
+Stream polish develops from its familiar starting sound toward increasingly dense broadcast processing. The strongest settings are intended for competitive loudness, not to make every recording sound identical. Adaptive Bass restores existing low-frequency content without synthesizing bass. The final stages prioritize musical control before delivery peak protection.
 
-Fresh instances now open on **Stream polish**, and Stream is the first item in the native Mode list. JSFX keeps its legacy order of Podcast, Stream, and Smooth for saved-session compatibility. That matches how Core is actually used: Stream is the broadest general-purpose voicing and the mode most people tend to reach for first.
+Podcast / Talk Radio (formerly Podcast Leveler) provides stronger automatic leveling, with progressively fuller body and adaptive clarity and presence. Higher settings develop a stronger broadcast speech character. Other modes remain valid choices for speech. Smooth Limiter keeps automatic leveling and adaptive bass balancing off; use Input Drive to determine how hard the transient and limiting stages work.
 
-Use Stream when you want a bigger, more controlled sound across mixed content such as music, games, speech, streams and radio. At 0% Auto-Adapt, Stream now uses the released Core's starting settings through the current engine and shared delivery limiter. It blends toward the newer middle voicing, then develops the more intense upper range; this is a progression between voicings, not a calibrated loudness ramp. The upper range now reduces the drive into Density, lets the multiband compressor and limiter carry more of the control, restores level after Density, and then adds the final late-stage pressure. Presence and Brilliance withdraw to neutral by the 90% handoff so the loudest settings do not stack extra high-frequency sweetening on top of heavier Final control.
+## Compatibility and installation
 
-Stream intentionally has a new sound, with more aggressive broadcast-style loudness and transient flattening at the upper end. Users who prefer the previous processing character can keep the older Core.
+The three controls, established accessibility behavior and native plugin identities are retained. The native speech mode has a new display name; its saved numeric mode identifier and default input drive are unchanged. Latency may change with processing settings. Keep previous binaries and important projects available while evaluating 1.7. See the [user guide](docs/USER_GUIDE.md) and [accessibility reference](docs/CLAP_ACCESSIBILITY.md).
 
-## Podcast is deliberately different
+Windows native builds produce VST3, CLAP, Winamp DSP and dual-architecture foobar2000. Universal Mac AU/VST3/CLAP builds remain a requirement but need execution and VoiceOver verification. The JSFX now ports the approved native DSP while preserving 1.6 controls and session identifiers. Native-only build staging omits it; the combined Windows review ZIP includes it for local testing while post-port REAPER acceptance and release approval remain pending.
 
-Podcast Leveler is no longer best described as a gentler Stream. It is a flatter, more consistent voicing designed around speech and the kind of control associated with modern talk stations. Different voices can take on more similar sonic weight, short peaks and plosives are restrained, and high Auto-Adapt is allowed to flatten transients when that helps intelligibility and consistency. Stereo Width stays at 100% throughout Podcast's Auto-Adapt range, so stronger adaptation does not widen the image.
+## Validation status
 
-It is still worth trying Podcast on music, games and other mixed material. If its flatter presentation is not what you want, use Stream. The modes are supposed to sound different.
-
-Podcast has enough level-recovery authority to pull badly offset material back toward the rest of a program, but that is not a promise that it can erase arbitrarily large source-level differences without consequences. The upper half also changes parts of its processing strategy rather than merely turning the same settings up, so a sweep through the range can produce a few audible transitions.
-
-## Smooth Limiter has a real destination
-
-Smooth Limiter develops toward stronger event-limiting behavior as Auto-Adapt rises. The balance of density, limiting, and smoothing changes while the mode keeps its basic timing character.
-
-The mode intentionally expects the user to work **Input Drive**. If the limiter is barely reacting, turn the input up into it and listen. Auto-Adapt changes how the limiter handles that pressure; Input Drive decides how much pressure you give it.
-
-Like anything that starts off smooth, this limiter can stay smooth for a surprisingly long time—but if you keep poking at it and driving it beyond what it can tolerate, eventually **it gets an edge**.
-
-## Shared final limiter
-
-Podcast, Stream and Smooth now share the same final delivery-limiter implementation and ceiling policy. The modes still sound different because their identity is established before that final protection stage.
-
-The new limiter is better at holding dense bass, brass and other periodic material together without reopening too quickly between waveform cycles. It also keeps fast transient recovery where that is useful. The release target remains approximately **-0.1 dBTP or lower** on the stress material used for release review.
-
-The research direction was influenced by the x42 Digital Peak Limiter by Fons Adriaensen and Robin Gareus, discovered through chmaha's REAPER JSFX port. Core's implementation is independent and contains no x42 source code; the influence is credited because the x42 design prompted useful research into sustained-event behavior.
-
-## Host integration and reliability
-
-This release also fixes several host-integration and state-handling problems found during the rebuild. Input Drive now behaves consistently across the supported wrappers, fresh instances report the intended defaults, mode changes report the correct latency, and unsupported sample rates pass through safely in the classic playback wrappers.
-
-Foobar2000 and Winamp now use sliders for Input Drive and Auto-Adapt, while Mode remains a combo box. Values, ranges, mode defaults and saved settings retain their meaning.
-
-CPU and robustness improvements in the native and JSFX paths do not intentionally change the voicing. The JSFX history buffer now wraps consistently with native Core when an Auto-Adapt change shortens its window. Reset behavior, state handling, realtime parameter transport, latency reporting, and wrapper behavior received a full regression pass.
-
-The public source contains what is required to build and maintain Core. Release review also uses additional maintainer-only listening material and regression assets that are not distributed with the public source package.
-
-## Formats
-
-The 1.6 native release targets:
-
-- 64-bit Windows VST3
-- 64-bit Windows CLAP
-- 32-bit Winamp-compatible DSP
-- 32/64-bit foobar2000 component package
-
-The JSFX companion in `Effects/optilab_core.jsfx` is synchronized to the current Stream coordinator and endpoint states, with generated-signal processing, coordinator, latency, automation and state regression coverage against the native reference. The Windows build validates it before packaging. See [JSFX notes](docs/JSFX.md).
-
-See the [CLAP upgrade note](CHANGELOG.md#clap-upgrade-note) before replacing a pre-1.5 plugin.
-
-The foobar2000 component includes the correct 32-bit and 64-bit DLLs. Packaging now verifies each DLL architecture before creating the component. Thanks to Nick Giannak III for the correction.
+Earlier Windows builds and delivery audits passed their recorded validation suites. This candidate revises Stream Polish gain coordination and nonlinear participation across the upper Auto-Adapt range to address early level loss and the midrange plateau. Relative to the November 29 development baseline, the 0–25% Stream behavior and the other two modes are preserved. This comparison is between 1.7 candidates, not a claim that their processing is identical to release 1.6. Stream develops its approved upper-range character by 80% Auto-Adapt; above that, coordinated upstream gain raises the endpoint loudness without pushing the final stage harder. This is not a strictly rising loudness curve: some material dips at intermediate settings, including above 80%. Compare adjacent settings while listening. The JSFX mirrors the native parameter trajectory and passes the exact numerical parity suite. The final Windows format build passed 12/12 x64 tests and 11/11 Win32 tests. The separate thorough JSFX run passed 324 coordinator states, 1,275 audio comparisons and 27 legacy session-recall cases. Private maintainer validation, further listening, REAPER host acceptance, and macOS execution/accessibility checks remain outstanding. These checks do not establish universal true-peak compliance or final release approval. See [testing](TESTING.md) and [release](RELEASING.md) for the remaining gates. Previous published release history remains in [CHANGELOG.md](CHANGELOG.md).

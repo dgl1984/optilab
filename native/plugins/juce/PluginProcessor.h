@@ -17,6 +17,7 @@ public:
 
     void prepareToPlay(double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
+    void reset() override;
     bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     void processBlock(juce::AudioBuffer<double>&, juce::MidiBuffer&) override;
@@ -51,7 +52,7 @@ private:
     std::atomic<float>* inputValue_ = nullptr;
     std::atomic<float>* adaptValue_ = nullptr;
     OptiLabCore core_;
-    bool coreReady_ = false; // Owned by the prepare/process lifecycle.
+    std::atomic<bool> coreReady_{false}; // Host serializes prepare, reset and process.
     // Only the audio thread owns these caches; other threads request invalidation.
     std::atomic<bool> invalidateCache_{false};
     int cachedMode_ = -1;

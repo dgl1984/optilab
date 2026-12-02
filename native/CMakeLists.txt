@@ -10,7 +10,7 @@ if (CMAKE_HOST_APPLE)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum macOS version")
 endif()
 
-project(optilab_core VERSION 1.6.0 LANGUAGES C CXX)
+project(optilab_core VERSION 1.7.0 LANGUAGES C CXX)
 include(CTest)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -49,8 +49,20 @@ set(OPTILAB_CORE_SOURCES
     ${OPTILAB_ENGINE_DIR}/OptiLabCoreEngine.cpp
 )
 
+# Single native engine; refuse stale rollback caches.
+if (DEFINED OPTILAB_EXPERIMENTAL_UNIFIED_FINAL AND NOT OPTILAB_EXPERIMENTAL_UNIFIED_FINAL)
+    message(FATAL_ERROR "Rollback engine removed. Clear old CMake cache or use an archived source.")
+endif()
+unset(OPTILAB_EXPERIMENTAL_UNIFIED_FINAL CACHE)
+set(OPTILAB_NATIVE_ENGINE_REVISION "1.7" CACHE INTERNAL "Native engine revision" FORCE)
 add_library(optilab-core STATIC ${OPTILAB_CORE_SOURCES})
 target_include_directories(optilab-core PUBLIC ${OPTILAB_CORE_DIR} ${OPTILAB_ENGINE_DIR})
+if (MSVC)
+    target_compile_options(optilab-core PRIVATE /GS /guard:cf)
+    target_link_options(optilab-core INTERFACE /guard:cf)
+elseif (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(optilab-core PRIVATE -fstack-protector-strong)
+endif()
 
 add_executable(optilab-core-cli
     ${OPTILAB_CLI_DIR}/main.cpp
@@ -65,14 +77,21 @@ add_library(optilab-winamp-pcm STATIC
 )
 target_include_directories(optilab-winamp-pcm PUBLIC ${OPTILAB_WINAMP_DIR})
 
+if (OPTILAB_BUILD_JUCE_PLUGINS AND NOT ((WIN32 OR APPLE) AND CMAKE_SIZEOF_VOID_P EQUAL 8))
+    message(STATUS "JUCE plugins are available in supported 64-bit Windows and macOS builds only; skipping.")
+endif()
+
 if (OPTILAB_BUILD_JUCE_PLUGINS AND (WIN32 OR APPLE) AND CMAKE_SIZEOF_VOID_P EQUAL 8)
     if (NOT EXISTS "${JUCE_DIR}/CMakeLists.txt")
-        message(FATAL_ERROR "JUCE 8.0.12 was not found at ${JUCE_DIR}. Run scripts/fetch-juce-clap-deps.ps1 first.")
+        message(FATAL_ERROR "JUCE 8.0.12 was not found at ${JUCE_DIR}. Run the platform dependency fetcher (see docs/BUILDING.md or docs/MACOS.md) first.")
     endif()
     if (NOT EXISTS "${CLAP_JUCE_EXTENSIONS_DIR}/CMakeLists.txt")
-        message(FATAL_ERROR "clap-juce-extensions was not found at ${CLAP_JUCE_EXTENSIONS_DIR}. Run scripts/fetch-juce-clap-deps.ps1 first.")
+        message(FATAL_ERROR "clap-juce-extensions was not found at ${CLAP_JUCE_EXTENSIONS_DIR}. Run the platform dependency fetcher (see docs/BUILDING.md or docs/MACOS.md) first.")
     endif()
 
+    if (CMAKE_VERSION VERSION_LESS "3.22")
+        message(FATAL_ERROR "JUCE 8.0.12 requires CMake 3.22 or later.")
+    endif()
     add_subdirectory("${JUCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/JUCE" EXCLUDE_FROM_ALL)
     set(CLAP_JUCE_EXTENSIONS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
     add_subdirectory("${CLAP_JUCE_EXTENSIONS_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/clap-juce-extensions" EXCLUDE_FROM_ALL)
@@ -83,6 +102,7 @@ if (OPTILAB_BUILD_JUCE_PLUGINS AND (WIN32 OR APPLE) AND CMAKE_SIZEOF_VOID_P EQUA
     endif()
 
     juce_add_plugin(OptiLabCoreJuce
+        VERSION ${PROJECT_VERSION}
         COMPANY_NAME "Lanes Audio"
         BUNDLE_ID "com.lanesaudio.optilabcore"
         PLUGIN_MANUFACTURER_CODE LnAu
@@ -141,8 +161,8 @@ if (OPTILAB_BUILD_FOOBAR2000)
     add_library(optilab-core-foobar STATIC ${OPTILAB_CORE_SOURCES})
     target_include_directories(optilab-core-foobar PUBLIC ${OPTILAB_CORE_DIR} ${OPTILAB_ENGINE_DIR})
     set_property(TARGET optilab-core-foobar PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
-    target_compile_options(optilab-core-foobar PRIVATE /W4 /permissive- $<$<CONFIG:Release>:/GL>)
-    target_link_options(optilab-core-foobar INTERFACE $<$<CONFIG:Release>:/LTCG>)
+    target_compile_options(optilab-core-foobar PRIVATE /W4 /permissive- /GS /guard:cf $<$<CONFIG:Release>:/GL>)
+    target_link_options(optilab-core-foobar INTERFACE /guard:cf $<$<CONFIG:Release>:/LTCG>)
     enable_language(RC)
     file(GLOB FOOBAR2000_PFC_SOURCES CONFIGURE_DEPENDS
         "${FOOBAR2000_SDK_ROOT}/pfc/*.cpp")
@@ -262,6 +282,29 @@ if (BUILD_TESTING)
     target_link_libraries(optilab-core-behavior-regression PRIVATE optilab-core)
     add_test(NAME core-behavior-public COMMAND optilab-core-behavior-regression)
 
+    if (TARGET optilab-core-foobar)
+        add_executable(optilab-foobar-engine-regression ../tests/CorePublicRegression.cpp)
+        target_link_libraries(optilab-foobar-engine-regression PRIVATE optilab-core-foobar)
+        set_property(TARGET optilab-foobar-engine-regression PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+        add_test(NAME foobar-engine-public COMMAND optilab-foobar-engine-regression)
+        add_executable(optilab-foobar-engine-recipe ../tests/ExperimentalHybridControls.cpp)
+        target_link_libraries(optilab-foobar-engine-recipe PRIVATE optilab-core-foobar)
+        set_property(TARGET optilab-foobar-engine-recipe PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+        add_test(NAME foobar-engine-experimental COMMAND optilab-foobar-engine-recipe)
+    endif()
+
+    add_executable(optilab-delivery-audit ../tests/DeliveryAudit.cpp ${OPTILAB_CLI_DIR}/WavFile.cpp)
+    target_include_directories(optilab-delivery-audit PRIVATE ${OPTILAB_CLI_DIR})
+    target_link_libraries(optilab-delivery-audit PRIVATE optilab-core)
+    add_test(NAME delivery-audit-smoke COMMAND optilab-delivery-audit --self-test "${CMAKE_CURRENT_BINARY_DIR}")
+    add_executable(optilab-experimental-hybrid-controls ../tests/ExperimentalHybridControls.cpp)
+    target_link_libraries(optilab-experimental-hybrid-controls PRIVATE optilab-core)
+    add_test(NAME experimental-hybrid-controls COMMAND optilab-experimental-hybrid-controls)
+    add_executable(optilab-experimental-planner-timing ../tests/ExperimentalPlannerTiming.cpp)
+    target_include_directories(optilab-experimental-planner-timing PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/engine)
+    target_link_libraries(optilab-experimental-planner-timing PRIVATE optilab-core)
+    add_test(NAME experimental-planner-timing COMMAND optilab-experimental-planner-timing)
+
     add_executable(optilab-winamp-delivery-test ../tests/WinampDeliveryTest.cpp)
     target_link_libraries(optilab-winamp-delivery-test PRIVATE optilab-winamp-pcm)
     add_test(NAME winamp-delivery COMMAND optilab-winamp-delivery-test)
@@ -310,3 +353,12 @@ if (BUILD_TESTING)
         message(STATUS "Maintainer regression suite not present; public tests remain enabled")
     endif()
 endif()
+
+# Research only: four aligned, same-pass stage renders. Not a release target.
+option(OPTILAB_BUILD_STAGE_TAPS "Build research stage tap renderer" OFF)
+if(OPTILAB_BUILD_STAGE_TAPS)
+  add_executable(optilab-stage-taps tools/cli/StageTaps.cpp tools/cli/WavFile.cpp)
+  target_include_directories(optilab-stage-taps PRIVATE tools/cli)
+  target_link_libraries(optilab-stage-taps PRIVATE optilab-core)
+endif()
+

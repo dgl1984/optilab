@@ -10,7 +10,7 @@ from stage_macos import validate_public_tree, NAMES
 class PackagingTests(unittest.TestCase):
     def test_installer_choices_and_platforms(self):
         packages = [("com.example." + str(i), str(i) + ".pkg", title) for i, (_, _, title) in enumerate(PLUGIN_BUNDLES)]
-        root = ET.fromstring(distribution_xml("1.6.0", packages))
+        root = ET.fromstring(distribution_xml("1.7.0", packages))
         self.assertEqual(root.find("options").get("hostArchitectures"), "arm64,x86_64")
         self.assertEqual(len(root.findall("choice")), 3)
         self.assertEqual(root.find("os-version").get("min"), "12.0")
@@ -21,14 +21,22 @@ class PackagingTests(unittest.TestCase):
                 binary = root / name / "Contents/MacOS/OptiLab Core"
                 binary.parent.mkdir(parents=True)
                 binary.write_bytes(b"test")
-            for name in ("docs", "licenses", "Effects"):
+            for name in ("docs", "licenses"):
                 (root / name).mkdir()
-            for name in ("LICENSE", "NOTICE", "CHANGELOG.md"):
+            for name in ("LICENSE", "NOTICE", "CHANGELOG.md", "BUILD_STATUS.txt", "RELEASING.md", "TESTING.md"):
                 (root / name).write_text("test")
             validate_public_tree(root)
+            (root / "Effects").mkdir()
+            with self.assertRaises(ValueError):
+                validate_public_tree(root)
+            (root / "Effects").rmdir()
             (root / "docs/accidental.dll").write_bytes(b"test")
             with self.assertRaises(ValueError):
                 validate_public_tree(root)
+            (root / "Effects").mkdir()
+            with self.assertRaises(ValueError):
+                validate_public_tree(root)
+            (root / "Effects").rmdir()
             (root / "docs/accidental.dll").unlink()
             (root / NAMES[0] / "Contents/MacOS/OptiLab Core").unlink()
             with self.assertRaises(ValueError):

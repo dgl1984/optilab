@@ -488,21 +488,14 @@ double OptiLabCoreEngine::hardLimit(double x, double ceilingValue) {
     return std::min(std::max(x, -ceilingValue), ceilingValue);
 }
 
-double OptiLabCoreEngine::hybridShaveToLimit(double x, double limit, double depthDb) {
-    const double ax = std::abs(x);
-    const double kneeStart = limit * dbToLin(-std::max(depthDb, 0.001));
-    const double span = std::max(limit - kneeStart, 1.0e-12);
-    if (ax <= kneeStart) return x;
-    const double sign = x < 0.0 ? -1.0 : 1.0;
-    const double over = ax - kneeStart;
-    const double y = kneeStart + span * (1.0 - std::exp(-over / span));
-    return sign * std::min(y, limit);
-}
 
 double OptiLabCoreEngine::hybridEventTonalCorrelation(std::int64_t nowAbs) const {
     constexpr int taps = 8;
     constexpr double searchFraction = 0.04;
     double best = -1.0;
+    const int historyLength = static_cast<int>(hybridRawL.size());
+    // Called on the current write sample. The maximum lag plus tap offset
+    // is less than the ring length, so each index needs at most one wrap.
     const std::int64_t onsets[3]{hybridOnset1, hybridOnset2, hybridOnset3};
     for (const std::int64_t onset : onsets) {
         if (onset <= -100000000LL) continue;
@@ -524,8 +517,10 @@ double OptiLabCoreEngine::hybridEventTonalCorrelation(std::int64_t nowAbs) const
                 const std::int64_t aAbs = nowAbs - offset;
                 const std::int64_t bAbs = aAbs - lag;
                 if (bAbs < 0) continue;
-                const int a = static_cast<int>(aAbs % static_cast<std::int64_t>(hybridRawL.size()));
-                const int b = static_cast<int>(bAbs % static_cast<std::int64_t>(hybridRawL.size()));
+                int a = hybridWrite - offset;
+                int b = a - lag;
+                if (a < 0) a += historyLength;
+                if (b < 0) b += historyLength;
                 const double al = hybridRawL[static_cast<std::size_t>(a)];
                 const double ar = hybridRawR[static_cast<std::size_t>(a)];
                 const double bl = hybridRawL[static_cast<std::size_t>(b)];
@@ -556,8 +551,6 @@ void OptiLabCoreEngine::processDelivery(
     deliveryRefL[static_cast<std::size_t>(write)] = referenceLeft;
     deliveryRefR[static_cast<std::size_t>(write)] = referenceRight;
     deliveryControlGain[static_cast<std::size_t>(write)] = controlGain;
-    deliveryRequired[static_cast<std::size_t>(write)] = 1.0;
-    deliveryEnvelope.update(write, 1.0);
 
     for (int tap = deliveryDetectorTaps - 1; tap > 0; --tap) {
         deliveryHistL[static_cast<std::size_t>(tap)] =
@@ -567,6 +560,14 @@ void OptiLabCoreEngine::processDelivery(
     }
     deliveryHistL[0] = left;
     deliveryHistR[0] = right;
+    // If every contributing sample is below target / max_phase(sum |h|),
+    // no reconstructed phase can request gain reduction. Track that fact
+    // with a countdown instead of scanning the history on every frame.
+    // Unknown or non-finite values always take the full detector path.
+    if (!(std::abs(left) <= deliveryQuietLimit && std::abs(right) <= deliveryQuietLimit))
+        deliveryQuietCountdown = deliveryDetectorTaps;
+    else if (deliveryQuietCountdown > 0)
+        --deliveryQuietCountdown;
 
     // Candidate-3 sustained guard. The low-passed detector intentionally
     // follows program foundation rather than individual waveform peaks. Its
@@ -591,6 +592,8 @@ void OptiLabCoreEngine::processDelivery(
     }
     deliverySustainedSmoothed += deliverySustainedSmoothCoeff *
         (deliverySustainedTarget - deliverySustainedSmoothed);
+    double required = 1.0;
+    if (deliveryQuietCountdown != 0) {
 
 #if defined(_M_X64) || defined(__x86_64__)
     // Accumulate independent phases together, following the coefficient layout.
@@ -608,14 +611,14 @@ void OptiLabCoreEngine::processDelivery(
             sumsR[index] += historyR * coefficient;
         }
     }
-    double peak = absmax2(left, right);
+    double peak = 0.0;
     for (int phase = 0; phase < deliveryDetectorPhases; ++phase) {
         const auto index = static_cast<std::size_t>(phase);
         peak = std::max(peak, absmax2(sumsL[index], sumsR[index]));
     }
 #else
     // The phase-major loop benchmarks faster on Win32.
-    double peak = absmax2(left, right);
+    double peak = 0.0;
     for (int phase = 0; phase < deliveryDetectorPhases; ++phase) {
         double sumL = 0.0;
         double sumR = 0.0;
@@ -629,8 +632,14 @@ void OptiLabCoreEngine::processDelivery(
     }
 #endif
 
-    const double required = peak > deliveryTarget
-        ? deliveryTarget / std::max(peak, 1.0e-12) : 1.0;
+        required = peak > deliveryTarget
+            ? deliveryTarget / std::max(peak, 1.0e-12) : 1.0;
+    }
+    // Sample demand belongs to the newest frame, not the delayed interpolation center.
+    const double samplePeak = absmax2(left, right);
+    deliveryRequired[static_cast<std::size_t>(write)] = samplePeak > deliveryTarget
+        ? deliveryTarget / samplePeak : 1.0;
+    deliveryEnvelope.update(write, deliveryRequired[static_cast<std::size_t>(write)]);
     int detectorIndex = write - deliveryDetectorDelaySamples;
     if (detectorIndex < 0) detectorIndex += deliveryBufferLength;
     deliveryRequired[static_cast<std::size_t>(detectorIndex)] = std::min(
@@ -744,10 +753,8 @@ void OptiLabCoreEngine::applyParameterOverrides() {
         if (hook == Hook::LatencyProfile) {
             if (p003 == 0) {
                 c03 = 0.18;
-                c25 = 0.36;
             } else if (p003 == 2) {
                 c03 = 1.50;
-                c25 = 1.50;
             }
         } else if (hook == Hook::ClipperStyle) {
             const int clipperStyleWork = std::clamp(p062, 0, 7);
@@ -1121,10 +1128,11 @@ void OptiLabCoreEngine::refreshRoutingCache() noexcept {
         ? static_cast<std::size_t>(masteringLookaheadSamples) : 0u;
     const std::size_t density = sectionOwnedCache[3] && !params.sectionBypass[3]
         ? static_cast<std::size_t>(effectiveSnubberLookahead) : 0u;
-    const std::size_t final = sectionOwnedCache[5] && !params.sectionBypass[5]
-        ? static_cast<std::size_t>(
-            effectiveFinalLookahead + hybridTotalDelaySamples + deliveryLookaheadSamples)
+    const std::size_t activeFinalDelay = experimentalFinal_ && experimentalTonal_
+        ? static_cast<std::size_t>(hybridClassificationSamples + experimentalTonal_->latencySamples() + experimentalFinal_->latencySamples() + deliveryLookaheadSamples)
         : 0u;
+    const std::size_t final = sectionOwnedCache[5] && !params.sectionBypass[5]
+        ? activeFinalDelay : 0u;
 
     const bool diagnosticInSegment = diagnosticSectionCache < 0
         || sectionOwnedCache[static_cast<std::size_t>(diagnosticSectionCache)];
@@ -1150,8 +1158,7 @@ void OptiLabCoreEngine::refreshRoutingCache() noexcept {
             latencyCache = mastering + density; break;
         case OutputTap::FinalDelta:
             latencyCache = mastering + density + (sectionOwnedCache[5]
-                ? static_cast<std::size_t>(
-                    effectiveFinalLookahead + hybridTotalDelaySamples + deliveryLookaheadSamples)
+                ? activeFinalDelay
                 : 0u); break;
         case OutputTap::FullChain:
         default:
@@ -1197,17 +1204,9 @@ void OptiLabCoreEngine::ensureHybridCapacityForSampleRate() {
     resizeZero(hybridRawR, historyLength, 0.0);
     resizeZero(hybridCandidateL, historyLength, 0.0);
     resizeZero(hybridCandidateR, historyLength, 0.0);
-    resizeZero(hybridShavedL, historyLength, 0.0);
-    resizeZero(hybridShavedR, historyLength, 0.0);
-    resizeZero(hybridRequiredGain, historyLength, 1.0);
     resizeZero(hybridBurden, historyLength, 1.0);
     resizeZero(hybridEventGate, historyLength, 0.0);
-    resizeZero(hybridWorkLimit, historyLength, 1.0);
     resizeZero(hybridMakeup, historyLength, 1.0);
-    resizeZero(hybridFinalRefL, historyLength, 0.0);
-    resizeZero(hybridFinalRefR, historyLength, 0.0);
-    resizeZero(hybridControlGain, historyLength, 1.0);
-    resizeZero(hybridAttackShape, historyLength, 1.0);
     resizeZero(hybridRefEnergy, energyLength, 0.0);
     resizeZero(hybridDeltaEnergy, energyLength, 0.0);
 }
@@ -1218,9 +1217,18 @@ void OptiLabCoreEngine::prepare(double newSampleRate) {
     }
     sampleRate = newSampleRate;
     ensureHybridCapacityForSampleRate();
+    // Constructor allocates all history storage before realtime processing.
+    optilab_research::UnifiedGainPlanner::Settings candidate;
+    candidate.sampleRate = sampleRate;
+    candidate.ceilingDb = -0.36;
+    candidate.lookaheadMs = 7.5;
+    candidate.useReconstruction = false;
+    candidate.collectMetrics = false;
+    experimentalFinal_ = std::make_unique<optilab_research::UnifiedGainPlanner>(candidate);
+    candidate.sustainedOnly = true;
+    experimentalTonal_ = std::make_unique<optilab_research::UnifiedGainPlanner>(candidate);
     lastMode = -1;
     applyModeAndDerivedParameters();
-    auxTapHistory.assign(static_cast<std::size_t>(newSampleRate * 0.1) + 1, {});
     reset();
 }
 
@@ -1259,7 +1267,15 @@ void OptiLabCoreEngine::setParameters(const Parameters& newParameters) {
     lastMode = nextMode;
 }
 
-void OptiLabCoreEngine::setPreparedParameters(Mode mode, const ParameterValues& values, double drive, int selector) noexcept {
+bool OptiLabCoreEngine::setPreparedParameters(Mode mode, const ParameterValues& values, double drive, int selector) noexcept {
+    const auto* profile = optilab_parameters::findProfile(mode);
+    if (!profile || selector != optilab_parameters::profileIndex(profile->preset) || !std::isfinite(drive)) return false;
+    // Trusted internal recipe interface: reject malformed batches before any mutation.
+    for (const auto& [key, value] : values) {
+        if (!std::isfinite(value)) return false;
+        if (isCoreInternalKey(key) && std::abs(value) > 1.0e6) return false;
+    }
+    drive = clamp(drive, -18.0, 18.0);
     bool changed = params.mode != mode;
     params.mode = mode;
     params.inputDriveDb = drive;
@@ -1279,6 +1295,7 @@ void OptiLabCoreEngine::setPreparedParameters(Mode mode, const ParameterValues& 
     if (changed) applyModeAndDerivedParameters();
     else { p002 = drive; inputGain = dbToLin(drive); }
     lastMode = static_cast<int>(mode);
+    return true;
 }
 
 void OptiLabCoreEngine::setParameterValue(std::string_view key, double value) {
@@ -1390,8 +1407,9 @@ void OptiLabCoreEngine::resetPhaseState() {
 }
 
 void OptiLabCoreEngine::reset() {
-    std::fill(auxTapHistory.begin(), auxTapHistory.end(), std::pair<double, double>{});
-    auxWrite = 0;
+    if (experimentalFinal_) experimentalFinal_->reset();
+    if (experimentalTonal_) experimentalTonal_->reset();
+    experimentalMetrics_ = {};
     agcLGain = 1.0;
     agcHGain = 1.0;
     startupActivity = 0.0;
@@ -1419,13 +1437,13 @@ void OptiLabCoreEngine::reset() {
     shapeServoDb.fill(0.0);
     shapeServoGain.fill(1.0);
     shapePowerAccum.fill(0.0);
+    streamTonePowerAccum.fill(0.0);
+    streamToneLevel.fill(0.0);
     currentAgcLowEffGain = 1.0;
     currentAgcHighEffGain = 1.0;
     currentDensityGain = 1.0;
     currentFinalGain = 1.0;
     finalThresholdDriveS = finalThresholdDriveTarget > 0.0 ? finalThresholdDriveTarget : 1.0;
-    finalThresholdGuardGain = 1.0;
-    preclip.gain = 1.0;
     hybridWrite = 0;
     hybridEnergyWrite = 0;
     hybridEnergyCount = 0;
@@ -1438,7 +1456,6 @@ void OptiLabCoreEngine::reset() {
     hybridRefEnergySum = 0.0;
     hybridDeltaEnergySum = 0.0;
     hybridBurdenAccept = 1.0;
-    hybridLimiterGain = 1.0;
     deliveryWrite = 0;
     deliveryGain = 1.0;
     deliverySustainedHistory.fill(1.0);
@@ -1448,7 +1465,7 @@ void OptiLabCoreEngine::reset() {
     deliverySustainedPeak = 0.0;
     deliverySustainedTarget = 1.0;
     deliverySustainedSmoothed = 1.0;
-    deliveryEnvelope.reset(); hybridEnvelope.reset();
+    deliveryEnvelope.reset();
     masterStartupArmed = 1;
     masterStartupAge = 0;
     masterCatchGain = 1.0;
@@ -1481,7 +1498,7 @@ void OptiLabCoreEngine::reset() {
     adaptTopAirHpL.reset(); adaptTopAirHpR.reset();
     stereoEnhancer.reset();
     fmPreL.reset(); fmPreR.reset(); fmDeemphL.reset(); fmDeemphR.reset();
-    adaptTopEdgeEnv.e = adaptTopEdgeProgEnv.e = adaptTopAirEnv.e = adaptTopAirProgEnv.e = 0.0;
+    adaptTopEdgeEnv.e = adaptTopProgEnv.e = adaptTopAirEnv.e = 0.0;
     for (auto& l : lim) { l.env = 0.0; l.gain = 1.0; }
     for (auto& e : mbEvent) { e.env = 0.0; e.gain = 1.0; }
     for (auto& c : mbClipL) c.reset();
@@ -1496,32 +1513,24 @@ void OptiLabCoreEngine::reset() {
     usPrev5L = usPrev5R = usPrev25L = usPrev25R = 0.0;
     usPrev6L = usPrev6R = usPrev26L = usPrev26R = 0.0;
     postXt2RoundL.reset(); postXt2RoundR.reset();
-    finalFullEnv.e = 0.0;
     distLpfL.reset(); distLpfR.reset();
     lpf15_1L.reset(); lpf15_1R.reset();
     lpf15_2L.reset(); lpf15_2R.reset();
     fcsResL.reset(); fcsResR.reset();
 
-    finalLookahead.reset();
     deliveryBufL.fill(0.0); deliveryBufR.fill(0.0);
     deliveryRefL.fill(0.0); deliveryRefR.fill(0.0);
     deliveryRequired.fill(1.0);
     deliveryControlGain.fill(1.0);
     deliveryHistL.fill(0.0); deliveryHistR.fill(0.0);
+    deliveryQuietCountdown = deliveryDetectorTaps;
     std::fill(hybridRawL.begin(), hybridRawL.end(), 0.0);
     std::fill(hybridRawR.begin(), hybridRawR.end(), 0.0);
     std::fill(hybridCandidateL.begin(), hybridCandidateL.end(), 0.0);
     std::fill(hybridCandidateR.begin(), hybridCandidateR.end(), 0.0);
-    std::fill(hybridShavedL.begin(), hybridShavedL.end(), 0.0);
-    std::fill(hybridShavedR.begin(), hybridShavedR.end(), 0.0);
-    std::fill(hybridControlGain.begin(), hybridControlGain.end(), 1.0);
-    std::fill(hybridRequiredGain.begin(), hybridRequiredGain.end(), 1.0);
     std::fill(hybridBurden.begin(), hybridBurden.end(), 1.0);
     std::fill(hybridEventGate.begin(), hybridEventGate.end(), 0.0);
-    std::fill(hybridWorkLimit.begin(), hybridWorkLimit.end(), ceiling);
     std::fill(hybridMakeup.begin(), hybridMakeup.end(), 1.0);
-    std::fill(hybridFinalRefL.begin(), hybridFinalRefL.end(), 0.0);
-    std::fill(hybridFinalRefR.begin(), hybridFinalRefR.end(), 0.0);
     std::fill(hybridRefEnergy.begin(), hybridRefEnergy.end(), 0.0);
     std::fill(hybridDeltaEnergy.begin(), hybridDeltaEnergy.end(), 0.0);
     for (auto& band : snubL) band.fill(0.0);
@@ -1549,7 +1558,6 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     processorMode = (coreMode == 2 || coreMode == 6) ? 1 : 0;
     if (processorMode == 1) {
         c03 = 1.50;
-        c25 = 1.50;
     }
     p002 = clamp(params.inputDriveDb, -18.0, 18.0);
     applyParameterOverrides();
@@ -1564,9 +1572,11 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     presenceGain = dbToLin(p042);
     brillianceGain = dbToLin(p043);
     clipDriveMb = dbToLin(p048 * 0.60);
-    clipDriveFull = dbToLin(p048 * 0.25);
+    // Pre-protection drive is not redundant with the later output trim:
+    // the snubber and nonlinear recombination respond to the driven level.
     densityProtectionDriveGain = dbToLin(std::max(p048, 0.0) * 0.75);
     ceiling = dbToLin(p079);
+    deliveryCeilingFloat = std::nextafter(static_cast<float>(ceiling), 0.0f);
     useCoreDensity = true;
     mbShape = clamp(p036, 0.0, 100.0) * 0.01;
     shapeHighAmount = std::max(0.0, (mbShape - 0.35) / 0.65);
@@ -1580,6 +1590,7 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     postXt2SmoothDriveAmt = clamp(p052, 0.0, 50.0) * 0.01;
     postAgcSmoothRecoveryGain = dbToLin(2.0 * clamp(p021, 0.0, 25.0) / 25.0);
     postXt2SmoothRecoveryGain = dbToLin(2.0 * clamp(p052, 0.0, 50.0) / 50.0);
+    // Post-protection trim calibrates the level sent to Stereo and Final.
     densityOutputGain = dbToLin(clamp(p053, -12.0, 12.0));
     mbClipMix = p040 * 0.01;
     dcCancel = p049 * 0.01;
@@ -1605,7 +1616,6 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     gateReopenStrength = p020 * 0.01;
     const double gateReopenSpeedSec = std::max(p019 * 0.001, 0.005);
     c03 = clamp(c03, 0.0, 1.50);
-    c25 = clamp(c25, 0.0, 1.50);
     p006 = static_cast<int>(std::floor(clamp(p006, 0.0, 1.0) + 0.5));
     c29 = static_cast<int>(std::floor(clamp(c29, 0.0, 3.0) + 0.5));
     p080 = static_cast<int>(std::floor(clamp(p080, 0.0, 3.0) + 0.5));
@@ -1614,14 +1624,9 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     // changing the latency reported to a plugin host.
     effectiveSnubberLookahead = c03 > 0.0
         ? static_cast<int>(std::floor(sampleRate * c03 * 0.001 + 0.5)) : 0;
-    effectiveFinalLookahead = c25 > 0.0
-        ? static_cast<int>(std::floor(sampleRate * c25 * 0.001 + 0.5)) : 0;
     assert(effectiveSnubberLookahead < snubBufferLength);
-    assert(effectiveFinalLookahead < fcsBufferLength);
     effectiveSnubberLookahead = std::min(effectiveSnubberLookahead, snubBufferLength - 1);
-    effectiveFinalLookahead = std::min(effectiveFinalLookahead, fcsBufferLength - 1);
 
-    finalLookahead.configure(effectiveFinalLookahead);
 
     // This stage owns its delay. Do not reuse an upstream lookahead buffer here.
     // Lower-latency profiles reduce classification time instead of changing host latency.
@@ -1630,13 +1635,11 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     const double effectiveHybridClassificationMs =
         std::min(c07, hybridProfileClassificationMs);
     const int hybridHistoryLength = static_cast<int>(hybridRawL.size());
-    hybridEnvelope.prepare(hybridHistoryLength);
     deliveryEnvelope.prepare(deliveryBufferLength);
     hybridClassificationSamples = static_cast<int>(
         std::floor(sampleRate * effectiveHybridClassificationMs * 0.001 + 0.5));
     hybridLimiterLookaheadSamples = static_cast<int>(
         std::floor(sampleRate * c21 * 0.001 + 0.5));
-    hybridTotalDelaySamples = hybridClassificationSamples + hybridLimiterLookaheadSamples;
     hybridBurdenWindowSamples = std::max(1, static_cast<int>(
         std::floor(sampleRate * c28 * 0.001 + 0.5)));
     hybridPeriodMinSamples = std::max(2, static_cast<int>(std::floor(sampleRate * 0.00025 + 0.5)));
@@ -1648,7 +1651,23 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     assert(hybridPeriodMaxSamples * 3 < hybridHistoryLength);
     hybridLimiterLookaheadSamples = std::min(
         hybridLimiterLookaheadSamples, std::max(0, hybridHistoryLength - hybridClassificationSamples - 1));
-    hybridTotalDelaySamples = hybridClassificationSamples + hybridLimiterLookaheadSamples;
+    // Producer Service controls own the tonal limiter's timing. Do not
+    // allocate or reconstruct its history during a prepared parameter edit.
+    if (experimentalTonal_) experimentalTonal_->configureMusicalTiming(hybridLimiterLookaheadSamples, c16);
+    // Approved 80% Stream anchor: the musical release is decoupled from the
+    // Density threshold drive (c37). Above the anchor the planner's own
+    // release behavior is authoritative; below it the released coupling
+    // fades out with the anchor weight. Podcast and Smooth are untouched.
+    const double streamAnchorWeight = params.mode == Mode::StreamPolish
+        ? clamp(c41, 0.0, 1.0) : 0.0;
+    streamAnchorWeight_ = streamAnchorWeight;
+    streamAnchorPeakControlWeight_ = params.mode == Mode::StreamPolish
+        ? clamp(c42, 0.0, 1.0) : 0.0;
+    const double programReleaseAmount = params.mode == Mode::StreamPolish
+        ? clamp(c37 / 6.0, 0.0, 1.0) * (1.0 - streamAnchorWeight) : 0.0;
+    if (experimentalTonal_) experimentalTonal_->setProgramRelease(programReleaseAmount);
+    if (experimentalFinal_) experimentalFinal_->setProgramRelease(programReleaseAmount);
+    experimentalShaverMinimumGain_ = dbToLin(-clamp(c34, 0.1, 6.0));
     hybridBurdenWindowSamples = std::min(
         hybridBurdenWindowSamples, std::max(1, static_cast<int>(hybridRefEnergy.size()) - 1));
     hybridPeriodMaxSamples = std::min(
@@ -1656,26 +1675,14 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     hybridBurdenAttack = std::exp(-1.0 / std::max(1.0, sampleRate * 0.00025));
     hybridBurdenRelease = std::exp(
         -1.0 / std::max(1.0, sampleRate * c28 * 0.001));
-    hybridLimiterRelease = std::exp(
-        -1.0 / std::max(1.0, sampleRate * c16 * 0.001));
-    std::fill(hybridAttackShape.begin(), hybridAttackShape.end(), 1.0);
-    if (hybridLimiterLookaheadSamples > 0) {
-        const double inverseLookahead = 1.0 / static_cast<double>(hybridLimiterLookaheadSamples);
-        for (int distance = 0; distance <= hybridLimiterLookaheadSamples; ++distance) {
-            const double u = static_cast<double>(distance) * inverseLookahead;
-            hybridAttackShape[static_cast<std::size_t>(distance)] = u * u * (3.0 - 2.0 * u);
-        }
-    } else {
-        hybridAttackShape[0] = 0.0;
-    }
 
     // Fixed lookahead and reconstruction-aware detection protect the final ceiling.
-    // The small internal margin calibrates the 8-phase detector to an honest
-    // delivered target of approximately -0.1 dBTP without changing the
-    // musical limiter envelope.
-    deliveryTarget = ceiling * dbToLin(-0.25);
+    // Internal headroom for reconstruction estimates; not a guarantee of
+    // true-peak compliance after time-varying gain.
+    deliveryTarget = ceiling * dbToLin(params.mode == Mode::StreamPolish ? -0.50 : -0.25);
     deliveryLookaheadSamples = static_cast<int>(
         std::floor(sampleRate * 0.00150 + 0.5));
+    deliveryLookaheadSamples = std::max(deliveryLookaheadSamples, 2 * deliveryDetectorDelaySamples + 1);
     assert(deliveryLookaheadSamples < deliveryBufferLength - 1);
     deliveryLookaheadSamples = std::min(deliveryLookaheadSamples, deliveryBufferLength - 2);
     deliveryAnticipationSamples = std::max(
@@ -1691,7 +1698,7 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     deliverySustainedSmoothCoeff = std::min(1.0,
         (10.0 / static_cast<double>(sustainedAttackDelay)) / 8.0);
 
-    // Independent 8-phase Blackman-windowed sinc interpolator. The kernel is
+    // Blackman-windowed sinc interpolator (16 phases). The kernel is
     // invariant across modes, sample rates and parameter changes, so build it
     // once and copy the cached table instead of repeating transcendental work.
     static const auto deliveryCoeffTemplate = [] {
@@ -1724,6 +1731,23 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
         return coeff;
     }();
     deliveryCoeff = deliveryCoeffTemplate;
+    static const double maxPhaseL1 = [] {
+        double bound = 0.0;
+        for (int phase = 0; phase < deliveryDetectorPhases; ++phase) {
+            double sum = 0.0;
+            for (int tap = 0; tap < deliveryDetectorTaps; ++tap)
+                sum += std::abs(deliveryCoeffTemplate[static_cast<std::size_t>(tap * deliveryDetectorPhases + phase)]);
+            bound = std::max(bound, sum);
+        }
+        return std::max(1.0, bound);
+    }();
+    // The relative margin is much larger than the rounding bound for 129
+    // binary64 products and additions. Never skip a borderline decision.
+    const double newQuietLimit = deliveryTarget * 0.999999 / maxPhaseL1;
+    if (deliveryQuietLimit != newQuietLimit) {
+        deliveryQuietLimit = newQuietLimit;
+        deliveryQuietCountdown = deliveryDetectorTaps;
+    }
 
     masteringLookaheadSamples = processorMode == 1
         ? static_cast<int>(std::floor(sampleRate * 0.010 + 0.5)) : 0;
@@ -1761,35 +1785,31 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     useFoundationGuard = adaptiveBassCoupling > 0.0;
     bassClip = p033 * 0.01;
     bassClipDensity = p034 * 0.01;
-    prelimitMix = p063 * 0.01;
-    clipRestraint = p064 * 0.01;
     peakOnlyFinalLimiter = clipperStyleBase == 0 && !clipperMsMode && p063 >= 99 && p064 >= 99 &&
         p021 <= 0.001 && p052 <= 0.001 &&
         std::abs(p053) <= 0.001 &&
         p080 == 0 && p061 == 0 &&
         p069 >= -0.001 && p069 <= 0.001;
-    prelimitThresh = peakOnlyFinalLimiter ? ceiling : ceiling * 0.985;
     fcsThreshSetting = peakOnlyFinalLimiter ? ceiling : ceiling * 0.985;
 
     agcEnvAttack = std::exp(-1.0 / (sampleRate * 0.045));
     agcGainAttack = std::exp(-1.0 / (sampleRate * 0.030));
     agcRelease = std::exp(-1.0 / (sampleRate * (0.080 + p016 * 0.085)));
     agcReleaseSlow = std::exp(-1.0 / (sampleRate * (0.240 + p016 * 0.150)));
-    bandAttack = std::exp(-1.0 / (sampleRate * 0.0012));
-    upperBandAttack = std::exp(-1.0 / (sampleRate * 0.0024));
-    upperMidBandAttack = std::exp(-1.0 / (sampleRate * 0.0018));
+    // Approved 80% Stream anchor: the existing Density compressor cells run
+    // up to 4x slower (1.2/2.4/1.8 ms become 4.8/9.6/7.2 ms at full anchor
+    // authority), following the anchor weight so lower Auto-Adapt keeps the
+    // released cell timing. Release sides and thresholds are untouched.
+    const double streamAnchorAttackScale = 1.0 + 3.0 * streamAnchorWeight;
+    bandAttack = std::exp(-1.0 / (sampleRate * 0.0012 * streamAnchorAttackScale));
+    upperBandAttack = std::exp(-1.0 / (sampleRate * 0.0024 * streamAnchorAttackScale));
+    upperMidBandAttack = std::exp(-1.0 / (sampleRate * 0.0018 * streamAnchorAttackScale));
     bandRelease = std::exp(-1.0 / (sampleRate * (0.035 + p016 * 0.035)));
     bandReleaseSlow = std::exp(-1.0 / (sampleRate * (0.100 + p016 * 0.080)));
     const double lowBandReleaseBase = std::exp(-1.0 / (sampleRate * (0.060 + p016 * 0.055)));
     const double lowBandReleaseSlow2 = std::exp(-1.0 / (sampleRate * (0.180 + p016 * 0.100)));
     lowBandRelease = bandRelease * (1.0 - lowReleaseStab) + lowBandReleaseBase * lowReleaseStab;
     lowBandReleaseSlow = bandReleaseSlow * (1.0 - lowReleaseStab) + lowBandReleaseSlow2 * lowReleaseStab;
-    const double finalLimiterAttackSeconds =
-        c02 == 0.8 ? 0.0008 : c02 * 0.001;
-    const double finalLimiterReleaseSeconds =
-        c30 == 45.0 ? 0.045 : c30 * 0.001;
-    clipAttack = std::exp(-1.0 / (sampleRate * finalLimiterAttackSeconds));
-    clipRelease = std::exp(-1.0 / (sampleRate * finalLimiterReleaseSeconds));
     finalThresholdSmooth = std::exp(-1.0 / (sampleRate * 0.010));
     recombAttack = std::exp(-1.0 / (sampleRate * 0.0007));
     recombRelease = std::exp(-1.0 / (sampleRate * (0.090 + p016 * 0.055)));
@@ -1821,10 +1841,10 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
                              static_cast<OptiLabStereoType>(p055), c27);
     mbEventAttack = std::exp(-1.0 / (sampleRate * 0.0040));
     mbEventMinimumRelease = std::exp(
-        -1.0 / std::max(1.0, sampleRate * 0.004)
+        -1.0 / std::max(1.0, sampleRate * 0.004 * c39)
     );
     mbEventMaximumRelease = std::exp(
-        -1.0 / std::max(1.0, sampleRate * 0.060)
+        -1.0 / std::max(1.0, sampleRate * 0.060 * c39)
     );
     const double shapeRecoveryAttack = 1.0 - std::exp(-1.0 / (sampleRate * 0.320));
     const double shapeRecoveryRelease = 1.0 - std::exp(-1.0 / (sampleRate * 0.070));
@@ -1853,7 +1873,12 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     agcMaxGain = dbToLin(c33);
     agcMinGain = dbToLin(-c12);
     gateLin = dbToLin(p018);
-    const std::array<double, 6> baseThresholdDb{-9.5, -11.5, -13.0, -14.5, -16.5, -18.0};
+    std::array<double, 6> baseThresholdDb{-9.5, -11.5, -13.0, -14.5, -16.5, -18.0};
+    // Speech's 25..65% AGC trajectory carries the smooth public Adapt contour.
+    podcastContour = params.mode == Mode::PodcastLeveler ? clamp((p009 - 25.0) / 40.0, 0.0, 1.0) : 0.0;
+    podcastLowMakeup = {dbToLin(6.0 * podcastContour), dbToLin(5.0 * podcastContour)};
+    baseThresholdDb[0] -= 4.0 * podcastContour;
+    baseThresholdDb[1] -= 3.0 * podcastContour;
     const double limiterDepthUser = clamp(p038 * 0.01, 0.0, 1.0);
     const double limiterDepthNormal = 0.75 * std::sqrt(limiterDepthUser);
     const double limiterDepthDropDb = 8.0 * limiterDepthNormal * limiterDepthNormal;
@@ -1873,6 +1898,7 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     limiterWorkDb[4] = limiterNaturalDb[4] + (limiterControl5Db - limiterNaturalDb[4]) * shapeHighAmount;
     limiterWorkDb[5] = limiterNaturalDb[5] + (limiterControl6Db - limiterNaturalDb[5]) * shapeHighAmount;
     for (std::size_t i = 0; i < 6; ++i) {
+        limiterWorkDb[i] -= c37 - c38 * (i == 0 ? 1.0 : i == 1 ? 0.5 : 0.0);
         limiterWork[i] = dbToLin(limiterWorkDb[i]);
         // Leave a wide numerical guard below the exact threshold so the fast
         // comparison cannot disagree with the logarithmic path at the boundary.
@@ -1889,6 +1915,8 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     compressorThresholdDb[3] = baseThresholdDb[3] + (-14.2 - baseThresholdDb[3]) * densityShapeAmount - 0.25 * shapeHighAmount;
     compressorThresholdDb[4] = baseThresholdDb[4] - 1.15 * shapeHighAmount;
     compressorThresholdDb[5] = baseThresholdDb[5] - 1.35 * shapeHighAmount;
+    for (std::size_t i = 0; i < 6; ++i)
+        compressorThresholdDb[i] -= c37 - c38 * (i == 0 ? 1.0 : i == 1 ? 0.5 : 0.0);
     b1Thresh = dbToLin(compressorThresholdDb[0]); b2Thresh = dbToLin(compressorThresholdDb[1]);
     b3Thresh = dbToLin(compressorThresholdDb[2]); b4Thresh = dbToLin(compressorThresholdDb[3]);
     b5Thresh = dbToLin(compressorThresholdDb[4]); b6Thresh = dbToLin(compressorThresholdDb[5]);
@@ -1898,6 +1926,12 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     constDb2LinMinus62 = dbToLin(-6.2);
     constDb2LinMinus36 = dbToLin(-3.6);
     clipRef = ceiling * 0.985;
+    const double earlyShaverDeficit = params.mode == Mode::StreamPolish
+        ? clamp(c40, 0.0, 4.5) : 0.0;
+    // Lower only the shaver's knee, never the musical limiter or ceiling.
+    if (earlyShaverDeficit > 0.0) clipRef *= dbToLin(-(2.0 / 3.0) * earlyShaverDeficit);
+    earlyShaverCrestWeight_ = smoothstep01(earlyShaverDeficit / 0.5);
+    shaverAcceptanceLimit_ = c11 * 0.01 * (1.0 - 0.75 * smoothstep01(earlyShaverDeficit / 1.5));
     const double mbRef = ceiling * 0.985;
     mbWorkRef = mbRef / std::max(clipDriveMb * densityClipDrive, 0.25);
     b1DetScGain = densityDetectorGain * dbToLin(-p023 * 0.55 * bassScRelief - 1.00 * lowBassFloor);
@@ -1933,7 +1967,12 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     foundationGuard.feedbackBurdenAttackTick = std::exp(-16.0 / (sampleRate * 0.300));
     foundationGuard.feedbackBurdenReleaseTick = std::exp(-16.0 / (sampleRate * 1.200));
     foundationGuard.feedbackMaxAssistDb = 12.0;
-    foundationGuard.boostScale = adaptiveBassBoostCurve(adaptiveBassCoupling);
+    // Stream's existing cut trajectory remains 20..50%, while its
+    // restoration side reaches 65% authority at the same 70% Adapt anchor.
+    const double boostCoupling = params.mode == Mode::StreamPolish
+        ? adaptiveBassCoupling + 0.15 * clamp((adaptiveBassCoupling - 0.20) / 0.30, 0.0, 1.0)
+        : adaptiveBassCoupling;
+    foundationGuard.boostScale = adaptiveBassBoostCurve(boostCoupling);
     foundationGuard.cutAuthority = adaptiveBassCutCurve(adaptiveBassCoupling);
     foundationGuard.link = clamp(p029 * 0.01, 0.0, 1.0);
     foundationGuard.withdrawAuthority = foundationGuard.cutAuthority;
@@ -2016,18 +2055,26 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     realtimeDerivedDirty_ = false;
 }
 
-template <bool Analyze, bool AuxEnabled>
+template <bool Analyze>
 std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
-    float left, float right, OptiLabAnalysisFrame* analysis, AuxFrame* aux) {
-    const auto observe = [this, aux](int boundary, double l, double r) noexcept {
-        if constexpr (AuxEnabled) observeAux(boundary, l, r, aux);
-        else { (void)boundary; (void)l; (void)r; }
-    };
+    float left, float right, OptiLabAnalysisFrame* analysis) {
     double l = std::isfinite(left) ? static_cast<double>(left) : 0.0;
     double r = std::isfinite(right) ? static_cast<double>(right) : 0.0;
     l = std::abs(l) < 1000000000000.0 ? l : 0.0;
     r = std::abs(r) < 1000000000000.0 ? r : 0.0;
-    observe(0, l, r);
+
+    if (!experimentalFinal_ || !experimentalTonal_) {
+        if constexpr (Analyze) {
+            analysis->input = {static_cast<float>(l), static_cast<float>(r)};
+            for (auto& section : analysis->sections) {
+                section.input = analysis->input;
+                section.output = analysis->input;
+            }
+            analysis->output = analysis->input;
+        }
+        return {static_cast<float>(l), static_cast<float>(r)};
+    }
+
     const double inputRawL = l;
     const double inputRawR = r;
     if constexpr (Analyze) {
@@ -2043,12 +2090,12 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
                 section.input = {static_cast<float>(l), static_cast<float>(r)};
                 section.output = section.input;
             }
-            observe(boundary, l, r);
+
         }
         if constexpr (Analyze) {
             analysis->output = {static_cast<float>(l), static_cast<float>(r)};
         }
-        observe(6, static_cast<float>(l), static_cast<float>(r));
+
         return {static_cast<float>(l), static_cast<float>(r)};
     }
     ++shapeRecoveryCounter;
@@ -2083,9 +2130,6 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
         }
         const double inputProcessedL = l;
         const double inputProcessedR = r;
-        if (outputTap == OutputTap::InputTestpoint || outputTap == OutputTap::InputDelta) {
-            observe(1, l, r);
-        }
         if (outputTap == OutputTap::InputTestpoint)
             return {static_cast<float>(inputProcessedL), static_cast<float>(inputProcessedR)};
         if (outputTap == OutputTap::InputDelta)
@@ -2098,7 +2142,6 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
             static_cast<float>(l), static_cast<float>(r)};
     }
 
-    observe(1, l, r);
     if (stopAtBoundary(1)) {
         if constexpr (Analyze) analysis->output = {static_cast<float>(l), static_cast<float>(r)};
         return {static_cast<float>(l), static_cast<float>(r)};
@@ -2168,7 +2211,8 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
 
         double lowTargetGain = clamp(agcTarget / std::max(lowEnv, tiny), agcMinGain, agcMaxGain);
         double highTargetGain = clamp(agcTarget / std::max(highEnv, tiny), agcMinGain, agcMaxGain);
-        lowTargetGain = lowTargetGain * (1.0 - bassCoupling) + highTargetGain * bassCoupling;
+        if (params.mode != Mode::StreamPolish || c26 != 2)
+            lowTargetGain = lowTargetGain * (1.0 - bassCoupling) + highTargetGain * bassCoupling;
         if (gateEffective > 0.0) {
             lowTargetGain = lowTargetGain * (1.0 - gateEffective) + std::min(lowTargetGain, agcLGain) * gateEffective;
             highTargetGain = highTargetGain * (1.0 - gateEffective) + std::min(highTargetGain, agcHGain) * gateEffective;
@@ -2205,20 +2249,30 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
             currentAgcLowEffGain = agcLowEffGain;
             currentAgcHighEffGain = agcHighEffGain;
         }
-        l = (lowL / agcDriveSafe) * agcLowEffGain +
-            (highL / agcDriveSafe) * agcHighEffGain;
-        r = (lowR / agcDriveSafe) * agcLowEffGain +
-            (highR / agcDriveSafe) * agcHighEffGain;
+        // Keep the LR4 detectors independent in Stream. In the Classic
+        // Parallel range, apply their gain commands using a complementary
+        // residual audio split so equal gains preserve the input waveform.
+        // Warm the residual state throughout Stream for live Adapt changes.
+        if (params.mode == Mode::StreamPolish && c26 == 2) {
+            const double audioLowL = agcLpL.lp(l, agcSplitA);
+            const double audioLowR = agcLpR.lp(r, agcSplitA);
+            if (c22 == 2) {
+                l = l * agcHighEffGain + audioLowL * (agcLowEffGain - agcHighEffGain);
+                r = r * agcHighEffGain + audioLowR * (agcLowEffGain - agcHighEffGain);
+            } else {
+                l = (lowL / agcDriveSafe) * agcLowEffGain + (highL / agcDriveSafe) * agcHighEffGain;
+                r = (lowR / agcDriveSafe) * agcLowEffGain + (highR / agcDriveSafe) * agcHighEffGain;
+            }
+        } else {
+            l = (lowL / agcDriveSafe) * agcLowEffGain + (highL / agcDriveSafe) * agcHighEffGain;
+            r = (lowR / agcDriveSafe) * agcLowEffGain + (highR / agcDriveSafe) * agcHighEffGain;
+        }
         if (postAgcSmoothDriveAmt > 0.0000001) {
             l = postAgcRoundL.run(l, postAgcSmoothDriveAmt) * postAgcSmoothRecoveryGain;
             r = postAgcRoundR.run(r, postAgcSmoothDriveAmt) * postAgcSmoothRecoveryGain;
         }
         const double agcProcessedL = l;
         const double agcProcessedR = r;
-        if (outputTap == OutputTap::AgcTestpoint || outputTap == OutputTap::AgcDelta) {
-            observe(2, l, r);
-            if (aux != nullptr && aux->captured) aux->capturedLatency = 0;
-        }
         if (outputTap == OutputTap::AgcTestpoint)
             return {static_cast<float>(agcProcessedL), static_cast<float>(agcProcessedR)};
         if (outputTap == OutputTap::AgcDelta)
@@ -2241,9 +2295,6 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
         if (masterStartupArmed > 0) {
             if (active) {
                 if (masterStartupAge < masterStartupPrimeWindow) {
-                    masterBufL.fill(l);
-                    masterBufR.fill(r);
-                    masterWrite = 0;
                     masterRawEnv.set(std::max(masterRawDet, tiny));
                     masterAmpEnv.set(std::max(masterAmpDet, tiny));
                     masterCatchEnv.set(std::max(masterSideDet, tiny));
@@ -2282,7 +2333,6 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
         masterStartupAge = 0;
     }
 
-    observe(2, l, r);
     if (stopAtBoundary(2)) {
         if constexpr (Analyze) analysis->output = {static_cast<float>(l), static_cast<float>(r)};
         return {static_cast<float>(l), static_cast<float>(r)};
@@ -2331,9 +2381,6 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
         }
         const double bassProcessedL = l;
         const double bassProcessedR = r;
-        if (outputTap == OutputTap::BassTestpoint || outputTap == OutputTap::BassDelta) {
-            observe(3, l, r);
-        }
         if (outputTap == OutputTap::BassTestpoint)
             return {static_cast<float>(bassProcessedL), static_cast<float>(bassProcessedR)};
         if (outputTap == OutputTap::BassDelta)
@@ -2346,7 +2393,6 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
             static_cast<float>(l), static_cast<float>(r)};
     }
 
-    observe(3, l, r);
     if (stopAtBoundary(3)) {
         if constexpr (Analyze) analysis->output = {static_cast<float>(l), static_cast<float>(r)};
         return {static_cast<float>(l), static_cast<float>(r)};
@@ -2399,6 +2445,12 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
             b6L *= crossoverShapeBandGain[5]; b6R *= crossoverShapeBandGain[5];
         }
 
+        const bool streamToneMakeup = params.mode == Mode::StreamPolish;
+        if (streamToneMakeup) {
+            streamTonePowerAccum[0] += (b3L*b3L + b3R*b3R + b4L*b4L + b4R*b4R) * 0.25;
+            streamTonePowerAccum[1] += (b6L*b6L + b6R*b6R) * 0.5;
+            streamTonePowerAccum[3] += (b1L*b1L + b1R*b1R) * 0.5;
+        }
         double topPresenceAdaptGain = 1.0;
         double topAirAdaptGain = 1.0;
         if (adaptiveTopCoupling > 0.0) {
@@ -2407,10 +2459,9 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
             const double airDet = absmax2(airL, airR);
             const double edgeDet = b4Det * 0.30 + b5Det * 0.85 + b6Det * 0.18;
             const double progDet = std::max(absmax2(l, r), std::max(edgeDet, airDet) * 1.08);
-            const double edgeRatio = adaptTopEdgeEnv.run(edgeDet, adaptTopDetAttack, adaptTopDetRelease) /
-                std::max(adaptTopEdgeProgEnv.run(progDet, adaptTopDetAttack, adaptTopDetRelease), tiny);
-            const double airRatio = adaptTopAirEnv.run(airDet, adaptTopDetAttack, adaptTopDetRelease) /
-                std::max(adaptTopAirProgEnv.run(progDet, adaptTopDetAttack, adaptTopDetRelease), tiny);
+            const double programLevel = std::max(adaptTopProgEnv.run(progDet, adaptTopDetAttack, adaptTopDetRelease), tiny);
+            const double edgeRatio = adaptTopEdgeEnv.run(edgeDet, adaptTopDetAttack, adaptTopDetRelease) / programLevel;
+            const double airRatio = adaptTopAirEnv.run(airDet, adaptTopDetAttack, adaptTopDetRelease) / programLevel;
             const double edgeDull = clamp((adaptTopEdgeTargetLow - edgeRatio) / std::max(adaptTopEdgeTargetLow - 0.060, tiny), 0.0, 1.0);
             const double edgeBright = clamp((edgeRatio - adaptTopEdgeTargetHigh) / std::max(0.78 - adaptTopEdgeTargetHigh, tiny), 0.0, 1.0);
             double presenceTargetDb = adaptTopPresenceMaxBoostDb * edgeDull - adaptTopPresenceMaxCutDb * edgeBright;
@@ -2440,6 +2491,8 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
         b4L *= presenceGain * topPresenceAdaptGain; b4R *= presenceGain * topPresenceAdaptGain;
         b5L *= presenceGain * topPresenceAdaptGain; b5R *= presenceGain * topPresenceAdaptGain;
         b6L *= brillianceGain * topAirAdaptGain; b6R *= brillianceGain * topAirAdaptGain;
+        if (streamToneMakeup)
+            streamTonePowerAccum[2] += (b6L*b6L + b6R*b6R) * 0.5;
 
         if (c06 != 0 && useFoundationGuard) {
             foundationGuard.feedbackB1Accum += (b1L * b1L + b1R * b1R) * 0.5;
@@ -2460,6 +2513,7 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
         std::array<double, 6> sourceL{b1L, b2L, b3L, b4L, b5L, b6L};
         std::array<double, 6> sourceR{b1R, b2R, b3R, b4R, b5R, b6R};
         std::array<double, 6> compGain{};
+        const bool independentStream = params.mode == Mode::StreamPolish && c22 >= 3;
         compGain[0] = lim[0].bandLimitPd(absmax2(sourceL[0], sourceR[0]) * b1DetScGain, b1Thresh, bandAttack, lowBandReleaseGated, lowBandReleaseSlowGated, pdRelease);
         compGain[1] = lim[1].bandLimitPd(absmax2(sourceL[1], sourceR[1]) * b2DetScGain, b2Thresh, bandAttack, lowBandReleaseGated, lowBandReleaseSlowGated, pdRelease);
         compGain[2] = lim[2].bandLimitPdSoft(absmax2(sourceL[2], sourceR[2]) * densityDetectorGain, b3Thresh, upperMidBandAttack, bandReleaseGated, bandReleaseSlowGated, pdRelease, 4.2, 0.30, 0.14);
@@ -2470,14 +2524,15 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
             gain = 1.0 - xt2Mix * (1.0 - gain);
         }
         const double compLowSharedGain = std::sqrt(std::max(compGain[0] * compGain[1], tiny));
-        compGain[0] = compGain[0] * (1.0 - lowCoherence) + compLowSharedGain * lowCoherence;
-        compGain[1] = compGain[1] * (1.0 - lowCoherence) + compLowSharedGain * lowCoherence;
+        const double compLink = independentStream ? 0.0 : lowCoherence * (1.0 - podcastContour);
+        compGain[0] = compGain[0] * (1.0 - compLink) + compLowSharedGain * compLink;
+        compGain[1] = compGain[1] * (1.0 - compLink) + compLowSharedGain * compLink;
         // Keep the air band linked to Band 5 for stable upper-frequency movement,
         // but do not discard Band 6's own detector.  A bright source can carry
         // sustained energy almost entirely above the final crossover; copying the
         // Band 5 gain here allowed that energy through the compressor side of the
         // compressor-to-limiter blend without meaningful control.
-        compGain[5] = std::min(compGain[4], compGain[5]);
+        if (!independentStream) compGain[5] = std::min(compGain[4], compGain[5]);
 
         std::array<double, 6> compBandL = sourceL;
         std::array<double, 6> compBandR = sourceR;
@@ -2533,25 +2588,52 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
 
             std::array<double, 6> limiterProcessedL{};
             std::array<double, 6> limiterProcessedR{};
+            // Approved 80% Stream anchor: the existing event limiter is fed
+            // by the compressor output (serial) as peak-control authority
+            // rises, and the existing band shaver deepens from 35% toward
+            // its approved 75% mix. The shaver depth completes with the
+            // anchor timing (c41) so the anchor's peak depth arrives as the
+            // slower cell timing and upstream makeup converge; the serial
+            // source and shaver gates open with the peak-control weight.
+            // Existing cells only; no added lookahead.
+            const double eventShaveAmount = 0.35 + 0.40 * streamAnchorWeight_;
+            std::array<double, 6> eventSourceL{};
+            std::array<double, 6> eventSourceR{};
+            if (streamAnchorPeakControlWeight_ >= 1.0) {
+                // Full anchor authority: identical to the approved candidate
+                // render (serial feed), not a blended approximation.
+                eventSourceL = compProcessedL;
+                eventSourceR = compProcessedR;
+            } else if (streamAnchorPeakControlWeight_ > 0.0) {
+                for (std::size_t i = 0; i < 6; ++i) {
+                    eventSourceL[i] = sourceL[i]
+                        + (compProcessedL[i] - sourceL[i]) * streamAnchorPeakControlWeight_;
+                    eventSourceR[i] = sourceR[i]
+                        + (compProcessedR[i] - sourceR[i]) * streamAnchorPeakControlWeight_;
+                }
+            } else {
+                eventSourceL = sourceL;
+                eventSourceR = sourceR;
+            }
             for (std::size_t i = 0; i < 6; ++i) {
                 limiterGain[i] = mbEvent[i].run(
-                    absmax2(sourceL[i], sourceR[i]),
+                    absmax2(eventSourceL[i], eventSourceR[i]),
                     limiterWorkDb[i],
                     limiterQuietThreshold[i],
                     mbEventAttack,
-                    sampleRate,
+                    sampleRate * c39,
                     mbEventMinimumRelease,
                     mbEventMaximumRelease
                 );
-                limiterProcessedL[i] = sourceL[i] * limiterGain[i];
-                limiterProcessedR[i] = sourceR[i] * limiterGain[i];
+                limiterProcessedL[i] = eventSourceL[i] * limiterGain[i];
+                limiterProcessedR[i] = eventSourceR[i] * limiterGain[i];
             }
             limiterProcessedL[3] *= mbPresencePost; limiterProcessedR[3] *= mbPresencePost;
             limiterProcessedL[4] *= mbPresencePost; limiterProcessedR[4] *= mbPresencePost;
             limiterProcessedL[5] *= mbBrilliancePost; limiterProcessedR[5] *= mbBrilliancePost;
             for (std::size_t i = 0; i < 6; ++i) {
-                limiterProcessedL[i] = limiterBandClip(limiterProcessedL[i], limiterWork[i], 0.35, 0.75);
-                limiterProcessedR[i] = limiterBandClip(limiterProcessedR[i], limiterWork[i], 0.35, 0.75);
+                limiterProcessedL[i] = limiterBandClip(limiterProcessedL[i], limiterWork[i], eventShaveAmount, 0.75);
+                limiterProcessedR[i] = limiterBandClip(limiterProcessedR[i], limiterWork[i], eventShaveAmount, 0.75);
             }
 
             for (std::size_t i = 0; i < 3; ++i) {
@@ -2613,6 +2695,50 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
                 servoTargetDb[3] = clamp((targetProfileDb[3] - ratioDb[3]) * 0.10, -0.40, 0.40) * mbShape;
                 servoTargetDb[4] = clamp((targetProfileDb[4] - ratioDb[4]) * 0.18, -1.10, 1.15) * shapeHighAmount;
                 servoTargetDb[5] = clamp((targetProfileDb[5] - ratioDb[5]) * 0.18, -1.35, 1.35) * shapeHighAmount;
+                // Stream: slow control of excessive treble, not more fast compression.
+                if (independentStream) {
+                    servoTargetDb[4] -= clamp((ratioDb[4] - targetProfileDb[4]) * 0.45, 0.0, 2.0) * mbShape;
+                    servoTargetDb[5] -= clamp((ratioDb[5] - targetProfileDb[5]) * 0.50, 0.0, 3.0) * mbShape;
+                }
+                // Stream: measure genuine air loss, independently of the post-Density
+                // spectral servo. Never restore a bright source merely because the
+                // limiter has already made it darker. No upper-midrange makeup.
+                if (streamToneMakeup) {
+                    for (std::size_t i = 0; i < streamToneLevel.size(); ++i) {
+                        streamToneLevel[i] += shapeServoLevelBlock * (streamTonePowerAccum[i] * 0.03125 - streamToneLevel[i]);
+                        streamTonePowerAccum[i] = 0.0;
+                    }
+                    // Preserve the bottom octave(s) after heavy density; do not boost bass-heavy material.
+                    if (streamToneLevel[0] > 9e-6 && streamToneLevel[3] > 1e-9) {
+                        const double bassRatioDb = 10.0 * std::log10(streamToneLevel[3] / streamToneLevel[0]);
+                        const double relativeLoss = bassRatioDb - ratioDb[0];
+                        const double bassGuard = clamp((18.0 - bassRatioDb) / 7.0, 0.0, 1.0);
+                        const double cutGuard = useFoundationGuard ? clamp((2.5 - std::max(foundationGuard.deepCutStateDb, foundationGuard.usefulCutStateDb)) / 2.0, 0.0, 1.0) : 1.0;
+                        const double boostGuard = useFoundationGuard ? clamp((3.0 - std::max(foundationGuard.deepBoostStateDb, foundationGuard.usefulBoostStateDb)) / 2.0, 0.0, 1.0) : 1.0;
+                        const double makeup = std::min(5.5, 1.15 * std::max(0.0, relativeLoss - (servoTargetDb[0] - (servoTargetDb[2] + servoTargetDb[3]) * 0.5)));
+                        servoTargetDb[0] += makeup * bassGuard * cutGuard * boostGuard * clamp(c37 / 6.0, 0.0, 1.0);
+                    }
+                    const double rawAirDb = 10.0 * std::log10(std::max(streamToneLevel[1], 1e-12) / std::max(streamToneLevel[0], 1e-12));
+                    const double forkGain = mbCompKeep + mbCompLimiter * mbLimiterForkCalibrationGain * mbBrilliancePost;
+                    const double lossDb = 10.0 * std::log10(std::max(streamToneLevel[2] * forkGain * forkGain, 1e-12) / std::max(shapeLevel[5], 1e-12));
+                    if (streamToneLevel[0] > 9e-6 && streamToneLevel[1] > 1e-9) {
+                        const double sourceGuard = clamp((6.0 - rawAirDb) / 6.0, 0.0, 1.0);
+                        const double postGuard = clamp((targetProfileDb[5] + 6.0 - ratioDb[5]) / 6.0, 0.0, 1.0);
+                        const double thresholdWeight = clamp(c37 / 6.0, 0.0, 1.0);
+                        const double airRecoveryScale = 0.95 + 0.40 * clamp((8.0 - c37) / 2.0, 0.0, 1.0);
+                        servoTargetDb[5] += std::min(6.5, std::max(0.0, lossDb) * airRecoveryScale) * sourceGuard * postGuard * thresholdWeight;
+                    }
+                }
+                // Approved strong speech restoration, progressively engaged by Adapt.
+                if (podcastContour > 0.0) {
+                    if (referenceLevel > 0.003) {
+                        servoTargetDb[4] += podcastContour * clamp((-0.5 - ratioDb[4]) * 1.1, 0.0, 8.0);
+                        servoTargetDb[5] += podcastContour * clamp((-3.0 - ratioDb[5]) * 1.1, 0.0, 10.0);
+                    } else {
+                        servoTargetDb[4] = shapeServoDb[4];
+                        servoTargetDb[5] = shapeServoDb[5];
+                    }
+                }
                 for (std::size_t i = 0; i < 6; ++i) {
                     shapeServoDb[i] += shapeServoGainBlock * (servoTargetDb[i] - shapeServoDb[i]);
                     shapeServoGain[i] = dbToLin(shapeServoDb[i]);
@@ -2634,6 +2760,10 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
         } else {
             pL = compProcessedL;
             pR = compProcessedR;
+        }
+        if (podcastContour > 0.0) {
+            pL[0] *= podcastLowMakeup[0]; pR[0] *= podcastLowMakeup[0];
+            pL[1] *= podcastLowMakeup[1]; pR[1] *= podcastLowMakeup[1];
         }
         if (activityTracking) {
             if (useCoreDensity) {
@@ -2757,9 +2887,6 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
         r *= densityOutputGain;
         const double densityProcessedL = l;
         const double densityProcessedR = r;
-        if (outputTap == OutputTap::DensityTestpoint || outputTap == OutputTap::DensityDelta) {
-            observe(4, l, r);
-        }
         if (outputTap == OutputTap::DensityTestpoint)
             return {static_cast<float>(densityProcessedL), static_cast<float>(densityProcessedR)};
         if (outputTap == OutputTap::DensityDelta)
@@ -2772,7 +2899,6 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
             static_cast<float>(l), static_cast<float>(r)};
     }
 
-    observe(4, l, r);
     if (stopAtBoundary(4)) {
         if constexpr (Analyze) analysis->output = {static_cast<float>(l), static_cast<float>(r)};
         return {static_cast<float>(l), static_cast<float>(r)};
@@ -2799,9 +2925,6 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
         }
         const double stereoProcessedL = l;
         const double stereoProcessedR = r;
-        if (outputTap == OutputTap::StereoTestpoint || outputTap == OutputTap::StereoDelta) {
-            observe(5, l, r);
-        }
         if (outputTap == OutputTap::StereoTestpoint)
             return {static_cast<float>(stereoProcessedL), static_cast<float>(stereoProcessedR)};
         if (outputTap == OutputTap::StereoDelta)
@@ -2814,7 +2937,6 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
             static_cast<float>(l), static_cast<float>(r)};
     }
 
-    observe(5, l, r);
     if (stopAtBoundary(5)) {
         if constexpr (Analyze) analysis->output = {static_cast<float>(l), static_cast<float>(r)};
         return {static_cast<float>(l), static_cast<float>(r)};
@@ -2830,94 +2952,12 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
             analysis->sections[5].output = analysis->sections[5].input;
             analysis->output = analysis->sections[5].output;
         }
-        observe(6, static_cast<float>(l), static_cast<float>(r));
+
         return {static_cast<float>(l), static_cast<float>(r)};
     }
+    double finalDeltaRefL = l, finalDeltaRefR = r, finalControlGain = 1.0;
     if (finalThresholdDriveS <= 0.0) finalThresholdDriveS = finalThresholdDriveTarget;
     finalThresholdDriveS = finalThresholdDriveTarget + finalThresholdSmooth * (finalThresholdDriveS - finalThresholdDriveTarget);
-    const double finalDeltaRefPreL = l * finalThresholdDriveS;
-    const double finalDeltaRefPreR = r * finalThresholdDriveS;
-    l *= finalThresholdDriveS;
-    r *= finalThresholdDriveS;
-    if (finalThresholdDriveS > 1.000001) {
-        const double thresholdGuardDet = absmax2(l, r);
-        const double thresholdGuardTarget = thresholdGuardDet > clipRef
-            ? clipRef / std::max(thresholdGuardDet, tiny) : 1.0;
-        finalThresholdGuardGain = thresholdGuardTarget < finalThresholdGuardGain
-            ? thresholdGuardTarget
-            : thresholdGuardTarget + clipRelease * (finalThresholdGuardGain - thresholdGuardTarget);
-        l *= finalThresholdGuardGain;
-        r *= finalThresholdGuardGain;
-    } else {
-        finalThresholdGuardGain = 1.0 + clipRelease * (finalThresholdGuardGain - 1.0);
-    }
-    const double clipFullEnv = finalFullEnv.run(absmax2(l, r), clipAttack, clipRelease);
-    const double levelFactor = clamp((clipFullEnv - ceiling * 0.55) / std::max(ceiling * 0.35, tiny), 0.0, 1.0);
-    const double protectDb = peakOnlyFinalLimiter ? 0.0 : -2.0 * clipRestraint * levelFactor;
-    const double dynamicClipGain = protectDb < 0.0 ? dbToLin(protectDb) : 1.0;
-    const double finalDriveGain = peakOnlyFinalLimiter ? 1.0 : dynamicClipGain;
-    l *= finalDriveGain;
-    r *= finalDriveGain;
-    // The legacy delay now gives the pre-limiter advance warning, before the
-    // clipper can irreversibly reshape the peak. The reference and threshold
-    // automation travel with this audio, not with a future detector sample.
-    const auto anticipated = finalLookahead.process({
-        l, r, finalDeltaRefPreL, finalDeltaRefPreR, finalThresholdDriveS,
-        (finalThresholdDriveS > 1.000001 ? finalThresholdGuardGain : 1.0) * finalDriveGain});
-    l = anticipated.audio.left;
-    r = anticipated.audio.right;
-    const double preGain = preclip.linkedLimiter(anticipated.peak, prelimitThresh, clipAttack, clipRelease);
-    const double preTGain = 1.0 - prelimitMix * (1.0 - preGain);
-    double finalControlGain = anticipated.audio.precedingGain * preTGain;
-    l *= preTGain;
-    r *= preTGain;
-    const double clipInL = l, clipInR = r;
-    double clipL = clipInL, clipR = clipInR;
-    if (!peakOnlyFinalLimiter) {
-        if (clipperMsMode) {
-            double clipMid = (clipInL + clipInR) * 0.5;
-            double clipSide = (clipInL - clipInR) * 0.5;
-            clipMid = softClipKnee(clipMid, clipStage1, clipKnee1);
-            clipSide = softClipKnee(clipSide, clipStage1, clipKnee1);
-            clipMid = softClipKnee(clipMid, clipStage2, clipKnee2);
-            clipSide = softClipKnee(clipSide, clipStage2, clipKnee2);
-            clipL = clipMid + clipSide;
-            clipR = clipMid - clipSide;
-        } else {
-            clipL = softClipKnee(softClipKnee(clipInL, clipStage1, clipKnee1), clipStage2, clipKnee2);
-            clipR = softClipKnee(softClipKnee(clipInR, clipStage1, clipKnee1), clipStage2, clipKnee2);
-        }
-    }
-    if (dcCancel > 0.0) {
-        const double distLowL = distLpfL.lp(clipL - clipInL, distCancelA);
-        const double distLowR = distLpfR.lp(clipR - clipInR, distCancelA);
-        l = clipL - distLowL * dcCancel * 0.45;
-        r = clipR - distLowR * dcCancel * 0.45;
-    } else {
-        l = clipL;
-        r = clipR;
-    }
-    if (p080 == 1) {
-        l = lpf15_1L.run(l); r = lpf15_1R.run(r);
-    } else if (p080 >= 2) {
-        l = lpf15_2L.run(lpf15_1L.run(l));
-        r = lpf15_2R.run(lpf15_1R.run(r));
-    }
-    if (fmDeemphasisAfter) {
-        l = fmDeemphL.deemphasize(l, fmPreemphasisK);
-        r = fmDeemphR.deemphasize(r, fmPreemphasisK);
-    }
-    const double ovL = fcsResL.lp(l - hardLimit(l, fcsThreshSetting), fcsResidueA);
-    const double ovR = fcsResR.lp(r - hardLimit(r, fcsThreshSetting), fcsResidueA);
-    double finalDeltaRefL = anticipated.audio.referenceLeft;
-    double finalDeltaRefR = anticipated.audio.referenceRight;
-    l -= ovL * overshootAmt;
-    r -= ovR * overshootAmt;
-    l = hardLimit(l, ceiling);
-    r = hardLimit(r, ceiling);
-
-    // The Final chain feeds one downstream hybrid stage. That stage owns its
-    // own delay; upstream lookahead is not counted as forward knowledge here.
     constexpr double hybridShortZeroMs = 0.45;
     constexpr double hybridShortFullMs = 0.60;
     constexpr double hybridLongFullMs = 1.50;
@@ -2925,26 +2965,32 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
     const double hybridGuardRejectDb = std::max(
         c32, c09 + 0.1);
 
-    // Reuse the original Final Threshold smoother rather than responding to
-    // automation with an instantaneous second-stage jump. Negative Threshold
-    // values produce drive > 1; positive values do not ask the hybrid for
-    // extra loudness and therefore remain neutral here.
-    const double hybridThresholdDrive = std::max(anticipated.audio.thresholdDrive, 1.0);
-    const double hybridWorkLimitNow = ceiling / hybridThresholdDrive;
-    const double hybridMakeupNow = hybridThresholdDrive;
+    const double hybridWorkLimitNow = ceiling;
+    const double hybridMakeupNow = finalThresholdDriveS;
 
     const int hybridCurrentWrite = hybridWrite;
     hybridRawL[static_cast<std::size_t>(hybridCurrentWrite)] = l;
     hybridRawR[static_cast<std::size_t>(hybridCurrentWrite)] = r;
-    hybridFinalRefL[static_cast<std::size_t>(hybridCurrentWrite)] = finalDeltaRefL;
-    hybridFinalRefR[static_cast<std::size_t>(hybridCurrentWrite)] = finalDeltaRefR;
-    hybridControlGain[static_cast<std::size_t>(hybridCurrentWrite)] = finalControlGain;
-    hybridWorkLimit[static_cast<std::size_t>(hybridCurrentWrite)] = hybridWorkLimitNow;
     hybridMakeup[static_cast<std::size_t>(hybridCurrentWrite)] = hybridMakeupNow;
     hybridEventGate[static_cast<std::size_t>(hybridCurrentWrite)] = 0.0;
 
-    const double hybridCandidateNowL = hybridShaveToLimit(l, hybridWorkLimitNow, c34);
-    const double hybridCandidateNowR = hybridShaveToLimit(r, hybridWorkLimitNow, c34);
+    double hybridCandidateNowL = l, hybridCandidateNowR = r;
+    if (!peakOnlyFinalLimiter) {
+        auto transfer = [&](double x) {
+            const double candidate = softClipKnee(softClipKnee(x, clipStage1, clipKnee1), clipStage2, clipKnee2);
+            // Bound attenuation in the configured L/R or M/S domain. Preserve
+            // the existing transfer below the depth cap; the limiter owns excess.
+            return std::copysign(std::max(std::abs(candidate), std::abs(x)*experimentalShaverMinimumGain_), x);
+        };
+        if (clipperMsMode) {
+            const double mid = transfer((l+r)*0.5), side = transfer((l-r)*0.5);
+            hybridCandidateNowL = mid+side; hybridCandidateNowR = mid-side;
+        } else { hybridCandidateNowL = transfer(l); hybridCandidateNowR = transfer(r); }
+    }
+    if (experimentalMetricsEnabled_) {
+        experimentalMetrics_.lastCandidateMid = (hybridCandidateNowL+hybridCandidateNowR)*0.5;
+        experimentalMetrics_.lastCandidateSide = (hybridCandidateNowL-hybridCandidateNowR)*0.5;
+    }
     hybridCandidateL[static_cast<std::size_t>(hybridCurrentWrite)] = hybridCandidateNowL;
     hybridCandidateR[static_cast<std::size_t>(hybridCurrentWrite)] = hybridCandidateNowR;
     const double hybridDeltaNowL = hybridCandidateNowL - l;
@@ -3015,10 +3061,29 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
         const double tonalGate = hybridEventCorrelation >= c13 ? 0.0 : 1.0;
         double eventAccept = lowGate * highGate * tonalGate;
         if (durationSamples64 > hybridClassificationSamples) eventAccept = 0.0;
+        // A short crossing of a lower knee is not sufficient evidence of a
+        // transient: require crest above local program RMS. Preserve the
+        // existing tonal, duration and burden gates, and fade to their
+        // original behavior as the early gain deficit disappears.
+        if (eventAccept > 0.0 && earlyShaverCrestWeight_ > 0.0) {
+            double eventPeak = 0.0;
+            int idx = hybridEventStartRing;
+            for (int sample = 0; sample < durationSamples; ++sample) {
+                eventPeak = std::max(eventPeak, absmax2(hybridRawL[static_cast<std::size_t>(idx)],
+                                                       hybridRawR[static_cast<std::size_t>(idx)]));
+                if (++idx == hybridHistoryLength) idx = 0;
+            }
+            const double crestGate = smoothstep01(eventPeak / std::max(hybridRefRms, 1e-12) - 2.2);
+            eventAccept *= 1.0 - earlyShaverCrestWeight_ * (1.0 - crestGate);
+        }
+        if (experimentalMetricsEnabled_) {
+            ++experimentalMetrics_.completedEvents;
+            if (eventAccept > 0.) ++experimentalMetrics_.acceptedEvents;
+        }
         int fill = hybridEventStartRing;
-        for (int sample = 0; sample < durationSamples; ++sample) {
+        for (int sample = 0; sample < (eventAccept == 0.0 ? 0 : durationSamples); ++sample) {
             hybridEventGate[static_cast<std::size_t>(fill)] = eventAccept;
-            fill = (fill + 1) % hybridHistoryLength;
+            if (++fill == hybridHistoryLength) fill = 0;
         }
         hybridEventStartAbs = -1;
     }
@@ -3032,47 +3097,51 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
     const double hybridClassifierAccept = clamp(std::min(
         hybridBurden[static_cast<std::size_t>(hybridClassifierRead)],
         hybridEventGate[static_cast<std::size_t>(hybridClassifierRead)]), 0.0,
-        c11 * 0.01);
+        shaverAcceptanceLimit_);
     const double hybridClassifierCandidateL = hybridCandidateL[static_cast<std::size_t>(hybridClassifierRead)];
     const double hybridClassifierCandidateR = hybridCandidateR[static_cast<std::size_t>(hybridClassifierRead)];
     const double hybridClassifierShavedL = hybridClassifierRawL
         + (hybridClassifierCandidateL - hybridClassifierRawL) * hybridClassifierAccept;
     const double hybridClassifierShavedR = hybridClassifierRawR
         + (hybridClassifierCandidateR - hybridClassifierRawR) * hybridClassifierAccept;
-    hybridShavedL[static_cast<std::size_t>(hybridClassifierRead)] = hybridClassifierShavedL;
-    hybridShavedR[static_cast<std::size_t>(hybridClassifierRead)] = hybridClassifierShavedR;
-    const double hybridClassifierLimit = hybridWorkLimit[static_cast<std::size_t>(hybridClassifierRead)];
-    const double hybridClassifierDet = absmax2(hybridClassifierShavedL, hybridClassifierShavedR);
-    hybridRequiredGain[static_cast<std::size_t>(hybridClassifierRead)] =
-        hybridClassifierDet > hybridClassifierLimit
-            ? hybridClassifierLimit / std::max(hybridClassifierDet, tiny) : 1.0;
-    hybridEnvelope.update(hybridClassifierRead,
-        hybridRequiredGain[static_cast<std::size_t>(hybridClassifierRead)]);
-
-    int hybridOutputRead = hybridCurrentWrite - hybridTotalDelaySamples;
-    if (hybridOutputRead < 0) hybridOutputRead += hybridHistoryLength;
-    const double hybridTargetGain = hybridEnvelope.minimum(
-        hybridOutputRead, hybridLimiterLookaheadSamples + 1,
-        [&](int distance) noexcept { return hybridAttackShape[static_cast<std::size_t>(distance)]; });
-    hybridLimiterGain = hybridTargetGain < hybridLimiterGain
-        ? hybridTargetGain
-        : hybridTargetGain + hybridLimiterRelease * (hybridLimiterGain - hybridTargetGain);
-    if (hybridLimiterGain > 0.999999999) hybridLimiterGain = 1.0;
-
-    l = hybridShavedL[static_cast<std::size_t>(hybridOutputRead)] * hybridLimiterGain
-        * hybridMakeup[static_cast<std::size_t>(hybridOutputRead)];
-    r = hybridShavedR[static_cast<std::size_t>(hybridOutputRead)] * hybridLimiterGain
-        * hybridMakeup[static_cast<std::size_t>(hybridOutputRead)];
-    finalDeltaRefL = hybridFinalRefL[static_cast<std::size_t>(hybridOutputRead)];
-    finalDeltaRefR = hybridFinalRefR[static_cast<std::size_t>(hybridOutputRead)];
-    l = hardLimit(l, ceiling);
-    r = hardLimit(r, ceiling);
-    finalControlGain = hybridControlGain[static_cast<std::size_t>(hybridOutputRead)] * hybridLimiterGain;
-
-    hybridWrite = (hybridWrite + 1) % hybridHistoryLength;
+    {
+        if (experimentalMetricsEnabled_) {
+            ++experimentalMetrics_.frames;
+            if (hybridClassifierAccept > 0.) ++experimentalMetrics_.acceptedFrames;
+            experimentalMetrics_.maximumAcceptance = std::max(experimentalMetrics_.maximumAcceptance, hybridClassifierAccept);
+            experimentalMetrics_.minimumBurden = std::min(experimentalMetrics_.minimumBurden, hybridBurden[static_cast<std::size_t>(hybridClassifierRead)]);
+            const double deltaL=hybridClassifierCandidateL-hybridClassifierRawL, deltaR=hybridClassifierCandidateR-hybridClassifierRawR;
+            experimentalMetrics_.candidateDeltaEnergy += deltaL*deltaL+deltaR*deltaR;
+            experimentalMetrics_.acceptedDeltaEnergy += (deltaL*deltaL+deltaR*deltaR)*hybridClassifierAccept*hybridClassifierAccept;
+            experimentalMetrics_.inputEnergy += hybridClassifierRawL*hybridClassifierRawL+hybridClassifierRawR*hybridClassifierRawR;
+        }
+        l = hybridClassifierShavedL; r = hybridClassifierShavedR;
+        if (dcCancel > 0.0) {
+            l -= distLpfL.lp(l-hybridClassifierRawL, distCancelA)*dcCancel*0.45;
+            r -= distLpfR.lp(r-hybridClassifierRawR, distCancelA)*dcCancel*0.45;
+        }
+        // Dry classifier history also serves as the aligned Final Delta reference.
+        finalDeltaRefL = hybridClassifierRawL;
+        finalDeltaRefR = hybridClassifierRawR;
+        finalControlGain = 1.0;
+        double alignedPostDrive = hybridMakeup[static_cast<std::size_t>(hybridClassifierRead)];
+        experimentalTonal_->process(l,r,finalDeltaRefL,finalDeltaRefR,finalControlGain,alignedPostDrive);
+        if (experimentalMetricsEnabled_) experimentalMetrics_.firstMinimumGain = std::min(experimentalMetrics_.firstMinimumGain, experimentalTonal_->appliedGain());
+        l *= alignedPostDrive; r *= alignedPostDrive;
+        finalDeltaRefL *= alignedPostDrive; finalDeltaRefR *= alignedPostDrive;
+        experimentalFinal_->process(l,r,finalDeltaRefL,finalDeltaRefR,finalControlGain);
+        if (experimentalMetricsEnabled_) experimentalMetrics_.secondMinimumGain = std::min(experimentalMetrics_.secondMinimumGain, experimentalFinal_->appliedGain());
+        if (p080 == 1) { l = lpf15_1L.run(l); r = lpf15_1R.run(r); }
+        else if (p080 >= 2) { l = lpf15_2L.run(lpf15_1L.run(l)); r = lpf15_2R.run(lpf15_1R.run(r)); }
+        if (fmDeemphasisAfter) { l = fmDeemphL.deemphasize(l, fmPreemphasisK); r = fmDeemphR.deemphasize(r, fmPreemphasisK); }
+        l -= fcsResL.lp(l-hardLimit(l,fcsThreshSetting),fcsResidueA)*overshootAmt;
+        r -= fcsResR.lp(r-hardLimit(r,fcsThreshSetting),fcsResidueA)*overshootAmt;
+    }
+    if (++hybridWrite == hybridHistoryLength) hybridWrite = 0;
     ++hybridSampleClock;
 
     processDelivery(l, r, finalDeltaRefL, finalDeltaRefR, finalControlGain);
+    if (experimentalMetricsEnabled_) experimentalMetrics_.deliveryMinimumGain = std::min(experimentalMetrics_.deliveryMinimumGain, deliveryGain);
     // One measurement for visual and accessible reports: cumulative applied
     // linear gain, time-aligned with output, excluding static drive and makeup.
     if (activityTracking) currentFinalGain = finalControlGain;
@@ -3086,7 +3155,7 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
         analysis->sections[5].output = {
             static_cast<float>(l), static_cast<float>(r)};
     }
-    if (outputTap == OutputTap::FinalDelta) observe(6, l, r);
+
     if (outputTap == OutputTap::FinalDelta) {
         l -= finalDeltaRefL;
         r -= finalDeltaRefR;
@@ -3095,26 +3164,24 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
         analysis->output = {static_cast<float>(l), static_cast<float>(r)};
     }
     if (!params.sectionBypass[5] && outputTap == OutputTap::FullChain) {
-        const float deliveryCeiling = std::nextafter(
-            static_cast<float>(ceiling), 0.0f);
         const std::pair<float, float> delivered {
-            std::clamp(static_cast<float>(l), -deliveryCeiling, deliveryCeiling),
-            std::clamp(static_cast<float>(r), -deliveryCeiling, deliveryCeiling)
+            std::isfinite(l) ? std::clamp(static_cast<float>(l), -deliveryCeilingFloat, deliveryCeilingFloat) : 0.0f,
+            std::isfinite(r) ? std::clamp(static_cast<float>(r), -deliveryCeilingFloat, deliveryCeilingFloat) : 0.0f
         };
-        observe(6, delivered.first, delivered.second);
+
         return delivered;
     }
     return {static_cast<float>(l), static_cast<float>(r)};
 }
 
 std::pair<float, float> OptiLabCoreEngine::processSample(float left, float right) {
-    return processSampleImpl<false, false>(left, right, nullptr);
+    return processSampleImpl<false>(left, right, nullptr);
 }
 
 std::pair<float, float> OptiLabCoreEngine::processSampleAnalyzed(
     float left, float right, OptiLabAnalysisFrame& analysis) {
     analysis = {};
-    return processSampleImpl<true, false>(left, right, &analysis);
+    return processSampleImpl<true>(left, right, &analysis);
 }
 
 void OptiLabCoreEngine::processInterleaved(float* samples, std::size_t frames, std::size_t channels) {
@@ -3158,51 +3225,3 @@ std::size_t OptiLabCoreEngine::boundaryLatency(int boundary) const noexcept {
     return boundaryLatencyCache[index];
 }
 
-void OptiLabCoreEngine::observeAux(int boundary, double l, double r, AuxFrame* aux) const noexcept {
-    if (aux == nullptr || aux->captured) return;
-    if (c24 == 1 && c18 == boundary) {
-        aux->output = {l, r};
-        aux->capturedLatency = boundaryLatency(boundary);
-        aux->captured = true;
-    }
-}
-
-std::pair<float, float> OptiLabCoreEngine::processSampleRouted(double left, double right,
-    double auxLeft, double auxRight, AuxFrame& aux, OptiLabAnalysisFrame* analysis) {
-    const auto sanitize = [](double x) noexcept {
-        return std::isfinite(x) && std::abs(x) < 1.0e12 ? x : 0.0;
-    };
-    left = sanitize(left); right = sanitize(right);
-    aux = {};
-    // Aux Input remains physically visible for the later sidechain phase, but
-    // split processing is deliberately DAW-neutral and uses ordinary Main 1/2.
-    aux.input = {sanitize(auxLeft), sanitize(auxRight)};
-    if (analysis != nullptr) *analysis = {};
-
-    // Aux Off is the normal production path. Do not carry tap observation through
-    // every section or advance a history ring that cannot be observed.
-    if (c24 != 1) {
-        return analysis != nullptr
-            ? processSampleImpl<true, false>(static_cast<float>(left), static_cast<float>(right), analysis, nullptr)
-            : processSampleImpl<false, false>(static_cast<float>(left), static_cast<float>(right), nullptr, nullptr);
-    }
-
-    const auto capacity = auxTapHistory.size();
-    const auto result = analysis != nullptr
-        ? processSampleImpl<true, true>(static_cast<float>(left), static_cast<float>(right), analysis, &aux)
-        : processSampleImpl<false, true>(static_cast<float>(left), static_cast<float>(right), nullptr, &aux);
-    if (c18 == 0) {
-        aux.output = {left, right};
-        aux.captured = true;
-        aux.capturedLatency = 0;
-    }
-    if (capacity != 0) {
-        const auto delay = std::min(
-            latencyCache > aux.capturedLatency ? latencyCache - aux.capturedLatency : 0,
-            capacity - 1);
-        auxTapHistory[auxWrite] = aux.output;
-        aux.output = auxTapHistory[(auxWrite + capacity - delay) % capacity];
-        if (++auxWrite == capacity) auxWrite = 0;
-    }
-    return result;
-}

@@ -53,33 +53,47 @@ Assert-ComponentArchitecture $x64Dll 0x8664
 Assert-ComponentArchitecture $win32Dll 0x014C
 
 $outputRoot = [IO.Path]::GetFullPath($OutputDirectory)
-$stage = Join-Path $outputRoot "foo_optilab_core-$version-stage"
-$zipPackage = Join-Path $outputRoot "foo_optilab_core-$version.zip"
 $package = Join-Path $outputRoot "foo_optilab_core-$version.fb2k-component"
 $checksums = Join-Path $outputRoot "foo_optilab_core-$version-SHA256.txt"
-
+$entries = [ordered]@{
+    'foo_optilab_core.dll' = $win32Dll
+    'x64/foo_optilab_core.dll' = $x64Dll
+    'LICENSE' = (Join-Path $repositoryRoot 'LICENSE')
+    'NOTICE' = (Join-Path $repositoryRoot 'NOTICE')
+    'sdk-license.txt' = (Join-Path $repositoryRoot 'native\third_party\foobar2000-sdk\sdk-license.txt')
+}
+foreach ($file in $entries.Values) {
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing package input: $file" }
+}
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 New-Item -ItemType Directory -Force -Path $outputRoot | Out-Null
-if (Test-Path -LiteralPath $stage) {
-    Remove-Item -LiteralPath $stage -Recurse -Force
+$temp = Join-Path $outputRoot ([IO.Path]::GetRandomFileName())
+try {
+    $zip = [IO.Compression.ZipFile]::Open($temp, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($entry in $entries.GetEnumerator()) {
+            [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $entry.Value, $entry.Key, [IO.Compression.CompressionLevel]::Optimal) | Out-Null
+        }
+    } finally { $zip.Dispose() }
+    $zip = [IO.Compression.ZipFile]::OpenRead($temp)
+    try {
+        if ($zip.Entries.Count -ne $entries.Count) { throw 'Wrong component ZIP entry count' }
+        foreach ($entry in $entries.GetEnumerator()) {
+            $item = $zip.GetEntry($entry.Key)
+            if ($null -eq $item -or $item.FullName -cne $entry.Key) { throw "Missing canonical ZIP entry: $($entry.Key)" }
+            $stream = $item.Open()
+            try { $packedHash = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
+            finally { $stream.Dispose() }
+            if ($packedHash -ne (Get-FileHash -LiteralPath $entry.Value -Algorithm SHA256).Hash) { throw "ZIP data mismatch: $($entry.Key)" }
+        }
+    } finally { $zip.Dispose() }
+    if (Test-Path -LiteralPath $checksums) { Remove-Item -LiteralPath $checksums -Force }
+    Move-Item -LiteralPath $temp -Destination $package -Force
+    $packageHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $package).Hash
+    "$packageHash  $([IO.Path]::GetFileName($package))" | Set-Content -LiteralPath $checksums -Encoding ascii
+} finally {
+    if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force }
 }
-Remove-Item -LiteralPath $zipPackage,$package,$checksums -Force -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Path (Join-Path $stage "x64") -Force | Out-Null
-Copy-Item -LiteralPath $win32Dll -Destination (Join-Path $stage "foo_optilab_core.dll")
-Copy-Item -LiteralPath $x64Dll -Destination (Join-Path $stage "x64\foo_optilab_core.dll")
-Copy-Item -LiteralPath "$repositoryRoot\LICENSE" -Destination (Join-Path $stage "LICENSE.txt")
-Copy-Item -LiteralPath "$repositoryRoot\NOTICE" -Destination $stage
-$sdkLicense = Join-Path $repositoryRoot "native\third_party\foobar2000-sdk\sdk-license.txt"
-if (-not (Test-Path -LiteralPath $sdkLicense)) {
-    throw "foobar2000 SDK license not found: $sdkLicense"
-}
-Copy-Item -LiteralPath $sdkLicense -Destination (Join-Path $stage "foobar2000-sdk-license.txt")
-
-Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zipPackage -CompressionLevel Optimal
-Move-Item -LiteralPath $zipPackage -Destination $package
-$packageHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $package).Hash
-"$packageHash  $([IO.Path]::GetFileName($package))" |
-    Set-Content -LiteralPath $checksums -Encoding ascii
-Remove-Item -LiteralPath $stage -Recurse -Force
-
 Write-Output $package
 Write-Output $checksums

@@ -10,6 +10,7 @@
 
 #include <exception>
 #include <iostream>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 
@@ -36,6 +37,14 @@ OptiLabCore::Mode parseMode(const std::string& value) {
 
 }
 
+static double parseBoundedNumber(const std::string& text, double lo, double hi) {
+    std::size_t consumed = 0;
+    const double value = std::stod(text, &consumed);
+    if (consumed != text.size() || !std::isfinite(value) || value < lo || value > hi)
+        throw std::runtime_error("Invalid or out-of-range number: " + text);
+    return value;
+}
+
 int main(int argc, char** argv) {
     if (argc < 3) {
         printUsage();
@@ -54,10 +63,10 @@ int main(int argc, char** argv) {
             if (arg == "--mode" && i + 1 < argc) {
                 params.mode = parseMode(argv[++i]);
             } else if (arg == "--input" && i + 1 < argc) {
-                params.inputDriveDb = std::stod(argv[++i]);
+                params.inputDriveDb = parseBoundedNumber(argv[++i], -18.0, 18.0);
                 inputWasSet = true;
             } else if (arg == "--adapt" && i + 1 < argc) {
-                params.autoAdaptPct = std::stod(argv[++i]);
+                params.autoAdaptPct = parseBoundedNumber(argv[++i], 0.0, 100.0);
             } else {
                 throw std::runtime_error("Unknown or incomplete argument: " + arg);
             }

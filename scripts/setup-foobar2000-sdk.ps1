@@ -1,5 +1,6 @@
 param(
-    [string]$Destination = "$PSScriptRoot\..\native\third_party\foobar2000-sdk"
+    [string]$Destination = "$PSScriptRoot\..\native\third_party\foobar2000-sdk",
+    [switch]$Force
 )
 
 $ErrorActionPreference = "Stop"
@@ -16,9 +17,9 @@ $markerMatches = $false
 if (Test-Path -LiteralPath $versionMarker) {
     $markerMatches = ((Get-Content -LiteralPath $versionMarker -Raw).Trim() -eq $expectedMarker)
 }
-if ((Test-Path -LiteralPath $licensePath) -and
+if (-not $Force -and (Test-Path -LiteralPath $licensePath) -and
     (Test-Path -LiteralPath $headerPath) -and $markerMatches) {
-    Write-Output "foobar2000 SDK $sdkVersion is already verified at $destinationPath"
+    Write-Output "foobar2000 SDK $sdkVersion uses the cached installation marker at $destinationPath"
     exit 0
 }
 $sevenZip = Get-Command 7z -ErrorAction SilentlyContinue

@@ -47,6 +47,12 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not check out pinned clap-juce-extensions commit.' }
     & $git.Source submodule update --init --recursive
     if ($LASTEXITCODE -ne 0) { throw 'Could not initialize pinned CLAP submodules.' }
+    $submodules = & $git.Source submodule status --recursive
+    if ($LASTEXITCODE -ne 0 -or @($submodules | Where-Object { $_ -match '^[+U-]' }).Count -ne 0) {
+        throw 'CLAP submodules do not match the pinned gitlinks.'
+    }
+    $dirty = & $git.Source status --porcelain --untracked-files=all --ignore-submodules=none
+    if ($LASTEXITCODE -ne 0 -or @($dirty).Count -ne 0) { throw 'CLAP dependency checkout is dirty; use a clean dependency tree.' }
     $head = (& $git.Source rev-parse HEAD).Trim()
     if ($head -ne $CjeCommit) { throw "CLAP wrapper commit mismatch: $head" }
 }

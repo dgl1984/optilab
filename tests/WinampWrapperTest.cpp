@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <memory>
+#include <algorithm>
 #include <stdexcept>
 #include <vector>
 
@@ -100,7 +102,7 @@ void testActualCallback() {
                 "Supported callback changed the host frame count");
         require(local.prepared && local.channels == channels,
                 "Callback did not prepare for channel-layout change");
-        for (int i = 0; i < 128 * channels; ++i)
+        for (int i = 0; i < static_cast<int>(std::min<std::size_t>(128, local.core.latencySamples())) * channels; ++i)
             require(samples[i] == 0, "Channel-layout change leaked the previous delay history");
         bool heardAudio = false;
         for (int block = 0; block < 16; ++block) {
@@ -115,14 +117,67 @@ void testActualCallback() {
     samples.fill(1234);
     modifySamples(&host, samples.data(), 128, 16, 2, 48000);
     require(local.prepared, "Supported rate did not recover after unsupported audio");
-    for (short sample : samples)
-        require(sample == 0, "Rate recovery leaked the previous delay history");
+    for (std::size_t i = 0; i < 2 * std::min<std::size_t>(128, local.core.latencySamples()); ++i)
+        require(samples[i] == 0, "Rate recovery leaked the previous delay history");
+    publishLifecycle(local, false);
+    samples.fill(1234);
+    const auto untouched = samples;
+    modifySamples(&host, samples.data(), 128, 16, 2, 48000);
+    require(samples == untouched && !local.prepared, "Inactive callback did not pass through");
+    publishLifecycle(local, true);
+    modifySamples(&host, samples.data(), 128, 16, 2, 48000);
+    require(local.prepared, "Reactivated decoder did not prepare");
+    for (std::size_t i = 0; i < 2 * std::min<std::size_t>(128, local.core.latencySamples()); ++i)
+        require(samples[i] == 0, "Reactivation leaked old delay history");
+
+}
+
+// Drive the actual Winamp callback, not just a copy of its delivery math.
+void testCallbackAllModes() {
+    auto local = std::make_unique<ProcessorState>();
+    auto reference = std::make_unique<OptiLabCore>();
+    WinampDspModule host{};
+    host.userData = local.get();
+    constexpr int frames = 256;
+    std::array<short, frames * 2> actual{}, expected{};
+    std::array<float, frames * 2> scratch{};
+    int position = 0;
+    for (int mode : {0, 1, 2, 0}) {
+        const int drive = mode == 1 ? 35 : 120;
+        for (int adapt : {0, 50, 84, 100, 0}) {
+            targetMode.store(mode);
+            targetInputTenths.store(drive);
+            targetAdaptPercent.store(adapt);
+            auto p = OptiLabCore::defaultParameters(static_cast<OptiLabCore::Mode>(mode));
+            p.inputDriveDb = drive / 10.0;
+            p.autoAdaptPct = adapt;
+            reference->setParameters(p);
+            if (!local->prepared) reference->prepare(48000.0);
+            for (int b = 0; b < 32; ++b) {
+                for (int i = 0; i < frames; ++i, ++position) {
+                    actual[2*i] = static_cast<short>(18000 * std::sin(position * .071));
+                    actual[2*i+1] = static_cast<short>(14000 * std::sin(position * .113));
+                }
+                optilab::winamp::decodeInt16(actual.data(), actual.size(), scratch.data());
+                reference->processInterleaved(scratch.data(), frames, 2);
+                optilab::winamp::limitDelivery(scratch.data(), scratch.size());
+                optilab::winamp::encodeInt16(scratch.data(), scratch.size(), expected.data());
+                require(modifySamples(&host, actual.data(), frames, 16, 2, 48000) == frames,
+                        "Winamp callback altered frame count");
+                require(local->core.latencySamples() == reference->latencySamples(), "Winamp callback latency mismatch");
+                for (std::size_t i = 0; i < actual.size(); ++i)
+                    require(std::abs(int(actual[i]) - int(expected[i])) <= 1, "Winamp callback disagrees with shared engine");
+            }
+        }
+    }
+    targetMode.store(0); targetInputTenths.store(0); targetAdaptPercent.store(0);
 }
 
 int main() {
     try {
         testNativeSliders();
         testActualCallback();
+        testCallbackAllModes();
         constexpr int channels = 2;
         constexpr std::size_t frames = 4096;
         std::vector<std::int16_t> pcm(frames * channels);

@@ -9,7 +9,7 @@ MACOS_CLAP_NAME = "OptiLab Core.clap"
 NAMES = (MACOS_AU_NAME, MACOS_VST3_NAME, MACOS_CLAP_NAME)
 
 def validate_public_tree(root):
-    expected = set(NAMES) | {"docs", "licenses", "LICENSE", "NOTICE", "Effects", "CHANGELOG.md"}
+    expected = set(NAMES) | {"docs", "licenses", "LICENSE", "NOTICE", "BUILD_STATUS.txt", "CHANGELOG.md", "RELEASING.md", "TESTING.md"}
     if {p.name for p in root.iterdir()} != expected:
         raise ValueError("Unexpected staged package contents")
     for name in NAMES:
@@ -25,6 +25,8 @@ def main():
     args = ap.parse_args()
     source = Path(__file__).resolve().parents[1]
     build = args.build.resolve()
+    if "OPTILAB_NATIVE_ENGINE_REVISION:INTERNAL=1.7" not in (build / "CMakeCache.txt").read_text().splitlines():
+        raise ValueError("Native 1.7 engine revision not confirmed")
     stage = build / "portable"
     # Refuse stale output instead of deleting anything supplied by the caller.
     stage.mkdir(parents=True, exist_ok=False)
@@ -37,10 +39,10 @@ def main():
     shutil.copy2(juce / "modules/juce_audio_processors_headless/format_types/VST3_SDK/LICENSE.txt",
                  stage / "licenses/VST3_SDK_LICENSE.txt")
     (stage / "docs").mkdir()
-    for name in ("USER_GUIDE.md", "MACOS.md", "JSFX.md", "CLAP_ACCESSIBILITY.md"):
+    for name in ("USER_GUIDE.md", "MACOS.md", "JSFX.md", "MACOS_PORTING.md", "CLAP_ACCESSIBILITY.md"):
         shutil.copy2(source / "docs" / name, stage / "docs" / name)
-    shutil.copytree(source / "Effects", stage / "Effects")
-    for name in ("LICENSE", "NOTICE", "CHANGELOG.md"):
+    (stage / "BUILD_STATUS.txt").write_text("1.7 native development build; JSFX excluded from native staging pending post-port companion acceptance. Host, accessibility and Mac validation required.\n", encoding="utf-8")
+    for name in ("LICENSE", "NOTICE", "CHANGELOG.md", "RELEASING.md", "TESTING.md"):
         shutil.copy2(source / name, stage / name)
     for name in NAMES:
         resources = stage / name / "Contents/Resources"

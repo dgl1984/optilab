@@ -28,14 +28,22 @@ public:
 
     static Mode sanitizeMode(int value) noexcept;
     static Parameters defaultParameters(Mode mode) noexcept;
+    // Caller serializes preparation, reset, parameter updates and processing.
     void prepare(double sampleRate);
     void setParameters(const Parameters& p);
     Parameters parameters() const noexcept { return params_; }
     Activity activity() const noexcept;
+    void setExperimentalMetricsEnabled(bool enabled) noexcept { producer_.setExperimentalMetricsEnabled(enabled); }
+    OptiLabCoreEngine::ExperimentalFinalMetrics experimentalFinalMetrics() const noexcept { return producer_.experimentalFinalMetrics(); }
+    OptiLabCoreEngine::ParameterValues experimentalEffectiveValues() const { return producer_.effectiveCoreValues(); }
     void setActivityTracking(bool enabled) noexcept;
     std::size_t latencySamples() const noexcept;
     void reset();
     std::pair<float,float> processSample(float left,float right);
+    // Same-pass section observability; final output uses actual engine latency.
+    std::pair<float,float> processSampleAnalyzed(float left, float right, OptiLabAnalysisFrame& analysis);
+    std::size_t sectionBoundaryLatency(int boundary) const noexcept;
+
     void processPlanar(float* left,float* right,std::size_t frames);
     void processInterleaved(float* samples,std::size_t frames,std::size_t channels);
 
@@ -44,13 +52,12 @@ private:
     struct Endpoints { Values low, high; };
     void rebuildEndpoints();
     void applyCurrentParameters();
-    Values makePresetValues(OptiLabCorePipeline::Preset preset, const Values& overrides);
+    Values makePresetValues(OptiLabCorePipeline& scratch, OptiLabCorePipeline::Preset preset, const Values& overrides);
     static double clamp(double x,double lo,double hi) noexcept;
     static double smoothstep(double x) noexcept;
     void interpolateInto(Values& dst,const Values& lo,const Values& hi,double t,double adapt,Mode mode);
 
     OptiLabCorePipeline producer_;
-    OptiLabCorePipeline scratch_;
     Parameters params_{};
     double sampleRate_ = 48000.0;
     bool prepared_ = false;
@@ -60,13 +67,4 @@ private:
     Values streamMature_;
     Values podcastMiddle_;
     Values smoothMiddle_;
-    std::array<std::size_t,3> modeLatencyTarget_{0,0,0};
-    std::vector<float> latencyDelayL_, latencyDelayR_;
-    std::size_t latencyWrite_ = 0;
-    std::size_t compensationDelay_ = 0;
-    std::size_t previousCompensationDelay_ = 0;
-    std::size_t compensationFadeRemaining_ = 0;
-    static constexpr std::size_t compensationFadeLength_ = 128;
-    void updateLatencyCompensation() noexcept;
-    std::pair<float,float> applyLatencyCompensation(float left,float right) noexcept;
 };

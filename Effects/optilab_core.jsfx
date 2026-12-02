@@ -1,9 +1,12 @@
-// @description OptiLab Core
-// @version 1.6.0
+// @description OptiLab Core (unreleased 1.7 companion)
+// @version 1.7.0-dev
 // @author LanesAudio
 // @about
 //   OptiLab Core is a three-control broadcast and mastering processor.
 // @changelog
+//   v1.7.0-dev
+//   - Ports the approved Recovery21 native DSP and variable latency.
+//   - Preserves 1.6 controls, graphics and saved-session slider meanings.
 //   v1.6.0
 //   - Podcast uses the sharpest Density crossovers from 90% Auto-Adapt.
 //   v1.5.0
@@ -17,7 +20,7 @@
 // @license Apache-2.0 with Commons Clause (https://commonsclause.com/). See LICENSE.
 // @provides
 //   optilab_core.jsfx
-desc:OptiLab Core v1.5.0 CP13 (LanesAudio)
+desc:OptiLab Core (1.7 review) (LanesAudio)
 
 slider1:core_mode=1<0,2,1{Podcast Leveler,Stream polish,Smooth Limiter}>Mode
 slider2:input_drive_db=0<-18,18,0.1>Input Drive dB
@@ -295,7 +298,7 @@ function band_event_gain_auto(det thresh_db quiet_thresh att rel_min rel_max) in
         env = inst_db + att * (env - inst_db);
       ) : (
         rel_sec = min(0.060, max(0.004, env / 300.0));
-        rel_now = env < 1.2 ? rel_min : env > 18 ? rel_max : exp(-1 / max(1, srate_safe * rel_sec));
+        rel_now = env < 1.2 ? rel_min : env > 18 ? rel_max : exp(-1 / max(1, srate_safe * c39 * rel_sec));
         env = inst_db + rel_now * (env - inst_db);
       );
       env < 0.00001 ? env = 0;
@@ -491,17 +494,73 @@ function cp_reset_hybrid() local(i)
   hybrid_onset1=-1000000000; hybrid_onset2=-1000000000; hybrid_onset3=-1000000000;
   i=0; loop(hybrid_buf_len,
     hybrid_raw_l[i]=0; hybrid_raw_r[i]=0; hybrid_burden[i]=1; hybrid_eventgate[i]=0;
-    hybrid_candidate_l[i]=0; hybrid_candidate_r[i]=0; hybrid_shaved_l[i]=0; hybrid_shaved_r[i]=0;
-    hybrid_required[i]=1; hybrid_worklim[i]=ceiling; hybrid_makeup[i]=1; i+=1;
+    hybrid_candidate_l[i]=0; hybrid_candidate_r[i]=0;
+    hybrid_makeup[i]=1; i+=1;
   );
   i=0; loop(hybrid_energy_len,hybrid_refe[i]=0;hybrid_deltae[i]=0;i+=1;);
-  i=0; loop(hybrid_buf_len,hybrid_required_active[i]=0;i+=1;);
+);
+
+// Musical-only native UnifiedGainPlanner. The separate delivery stage owns reconstruction.
+function up_reset() instance(buf n fast slow fast_n div1 wr count1 count2 fp sp peak sustained_peak target slow_target fast_smooth slow_smooth musical_gain gain sust_l sust_r) local(i)
+(
+ memset(buf,0,n*6);i=0;loop(n,buf[i*6+4]=buf[i*6+5]=1;i+=1;);
+ i=0;loop(fast_n,fast[i]=1;i+=1;);i=0;loop(18,slow[i]=1;i+=1;);
+ wr=fp=sp=peak=sustained_peak=sust_l=sust_r=0;count1=div1;count2=8;
+ target=slow_target=fast_smooth=slow_smooth=musical_gain=gain=1;
+);
+function up_timing(samples release_ms) instance(n delay release attack smooth_slow)
+(
+ delay=clamp(samples,0,n-160);
+ release=1/max(1,clamp(release_ms,5,300)*srate_safe/1000);
+ attack=min(1,10/max(1,delay));smooth_slow=attack/8;
+);
+function up_prepare(base sustained_only) instance(buf n fast slow fast_n div1 musical_target sust_coeff only delay release attack smooth_slow)
+(
+ n=max(40,ceil(7.5*srate_safe/1000))+160;buf=base;
+ fast=buf+n*6;div1=srate_safe>130000 ? 32 : srate_safe>65000 ? 16 : 8;
+ fast_n=ceil(0.0012*srate_safe/div1)+1;slow=fast+fast_n;
+ musical_target=pow(10,-0.36/20)*pow(10,-0.65/20);
+ sust_coeff=min(1,2*$pi*500/srate_safe);only=sustained_only;
+ delay=n-160;release=1/max(1,20*srate_safe/1000);attack=min(1,10/delay);smooth_slow=attack/8;
+ this.up_reset();
+);
+function up_process(l r ref_l ref_r prior post_drive)
+instance(buf n fast slow fast_n div1 wr count1 count2 fp sp peak sustained_peak target slow_target fast_smooth slow_smooth musical_gain gain sust_l sust_r delay release attack smooth_slow musical_target sust_coeff only)
+local(w rd i demand release_now persistence blend)
+(
+ l=clamp(l,-1000000000000,1000000000000);r=clamp(r,-1000000000000,1000000000000);w=buf+wr*6;
+ w[0]=l;w[1]=r;w[2]=ref_l;w[3]=ref_r;w[4]=prior;w[5]=post_drive;
+ sust_l+=sust_coeff*(l-sust_l);sust_r+=sust_coeff*(r-sust_r);
+ sustained_peak=max(sustained_peak,max(abs(sust_l),abs(sust_r)));peak=max(peak,max(abs(l),abs(r)));
+ count1-=1;count1===0 ? (
+  fast[fp]=peak>musical_target ? musical_target/peak : 1;fp=(fp+1)%fast_n;
+  target=1;i=0;loop(fast_n,target=min(target,fast[i]);i+=1;);
+  peak=0;count1=div1;count2-=1;count2===0 ? (
+   slow[sp]=sustained_peak>musical_target ? musical_target/sustained_peak : 1;sp=(sp+1)%18;
+   slow_target=1;i=0;loop(18,slow_target=min(slow_target,slow[i]);i+=1;);
+   sustained_peak=0;count2=8;
+  );
+ );
+ fast_smooth+=attack*(target-fast_smooth);slow_smooth+=smooth_slow*(slow_target-slow_smooth);
+ demand=only ? slow_smooth : min(fast_smooth,slow_smooth);
+ release_now=release;
+ program_release_amount>0 ? (
+  persistence=clamp((1-slow_smooth)/0.22,0,1);
+  blend=persistence*persistence*(3-2*persistence);
+  release_now=release/(1+program_release_amount*(only ? 1.6*blend-0.35 : 2.8*blend-0.80));
+ );
+ musical_gain+=(demand<musical_gain ? attack : release_now)*(demand-musical_gain);
+ demand=min(1,musical_gain);gain=demand<gain ? demand : gain+release_now*(demand-gain);gain=min(gain,1);
+ rd=wr-delay;rd<0 ? rd+=n;rd=buf+rd*6;
+ up_out_l=rd[0]*gain;up_out_r=rd[1]*gain;up_ref_l=rd[2];up_ref_r=rd[3];up_prior=rd[4]*gain;up_drive=rd[5];
+ wr=(wr+1)%n;
 );
 
 function reset_dynamic_state() local(i)
 (
+ tonal.up_reset(); final_planner.up_reset();
+ i=0;loop(8,memset(7100000+i*9+5,0,4);i+=1;);
  cp_reset_hybrid();
- cp_comp_fade=0;cp_comp_old=mode_comp_delay_spl;
  se_reset();
   cf_reset();
 cf_lp1_l.x1=cf_lp1_l.x2=cf_lp1_l.y1=cf_lp1_l.y2=0;
@@ -530,7 +589,6 @@ cf_lp2_r.x1=cf_lp2_r.x2=cf_lp2_r.y1=cf_lp2_r.y2=0;
   agc_high_env.e = 0;
   final_full_env.e = 0;
   final_threshold_drive_s = final_threshold_drive_target > 0 ? final_threshold_drive_target : 1;
-  final_threshold_guard_gain = 1;
   preclip.gain = 1;
   final_round_l.prev_sat = 0;
   final_round_r.prev_sat = 0;
@@ -549,18 +607,8 @@ cf_lp2_r.x1=cf_lp2_r.x2=cf_lp2_r.y1=cf_lp2_r.y2=0;
   post_agc_round_r.prev_sat = 0;
   post_xt2_round_l.prev_sat = 0;
   post_xt2_round_r.prev_sat = 0;
-  density_round1_l.prev_sat = 0; density_round1_r.prev_sat = 0;
-  density_round2_l.prev_sat = 0; density_round2_r.prev_sat = 0;
-  density_round3_l.prev_sat = 0; density_round3_r.prev_sat = 0;
-  density_round4_l.prev_sat = 0; density_round4_r.prev_sat = 0;
-  density_round5_l.prev_sat = 0; density_round5_r.prev_sat = 0;
-  density_round6_l.prev_sat = 0; density_round6_r.prev_sat = 0;
-  density_round_fast1 = density_round_fast2 = density_round_fast3 = 0;
-  density_round_fast4 = density_round_fast5 = density_round_fast6 = 0;
-  density_round_slow1 = density_round_slow2 = density_round_slow3 = 0;
-  density_round_slow4 = density_round_slow5 = density_round_slow6 = 0;
-  density_round_permission1 = density_round_permission2 = density_round_permission3 = 0;
-  density_round_permission4 = density_round_permission5 = density_round_permission6 = 0;
+
+
   hp30_l.z = 0; hp30_r.z = 0;
   i=0;loop(3,cp_extra_l[i]=cp_extra_r[i]=0;i+=1;);
   agc_lp_l.z = 0; agc_lp_l.z1 = 0; agc_lp_l.z2 = 0;
@@ -586,7 +634,7 @@ mb_clip6_r.dc_z=0;
   xb1_l.z1=0; xb1_l.z2=0; xb2_l.z1=0; xb2_l.z2=0; xb3_l.z1=0; xb3_l.z2=0; xb4_l.z1=0; xb4_l.z2=0; xb5_l.z1=0; xb5_l.z2=0;
   xb1_r.z1=0; xb1_r.z2=0; xb2_r.z1=0; xb2_r.z2=0; xb3_r.z1=0; xb3_r.z2=0; xb4_r.z1=0; xb4_r.z2=0; xb5_r.z1=0; xb5_r.z2=0;
   adapt_top_air_hp_l.z=0; adapt_top_air_hp_r.z=0;
-  adapt_top_edge_env.e=0; adapt_top_edge_prog_env.e=0; adapt_top_air_env.e=0; adapt_top_air_prog_env.e=0;
+  adapt_top_edge_env.e=0; adapt_top_prog_env.e=0; adapt_top_air_env.e=0;
   adapt_top_presence_gain=1; adapt_top_air_gain=1;
   cp_presence_target=cp_air_target=1;
   dist_lpf_l.z=0; dist_lpf_r.z=0; fcs_res_l.z=0; fcs_res_r.z=0;
@@ -621,6 +669,8 @@ mb_clip6_r.dc_z=0;
   shape_rec_comp_ratio1_blk = shape_rec_comp_ratio2_blk = shape_rec_comp_ratio3_blk = 1;
   shape_rec_lim_ratio1_blk = shape_rec_lim_ratio2_blk = shape_rec_lim_ratio3_blk = 1;
   shape_lvl1 = 0; shape_lvl2 = 0; shape_lvl3 = 0; shape_lvl4 = 0; shape_lvl5 = 0; shape_lvl6 = 0;
+  stream_air_mid_accum=stream_air_raw_accum=stream_air_driven_accum=stream_bass_accum=0;
+  stream_air_mid_level=stream_air_raw_level=stream_air_driven_level=stream_bass_level=0;
   shape_servo1_db = 0; shape_servo2_db = 0; shape_servo3_db = 0;
   shape_servo4_db = 0; shape_servo5_db = 0; shape_servo6_db = 0;
 
@@ -732,8 +782,6 @@ ub_cslow6.z=0;
 
   fcs_wrpos = 0;
   snub_wrpos = 0;
-  diag_xt2_wrpos = 0;
-  diag_final_wrpos = 0;
   master_wrpos = 0;
   master_startup_armed = 1;
   master_startup_age = 0;
@@ -742,6 +790,7 @@ ub_cslow6.z=0;
   master_amp_env.e = 0;
   master_catch_env.e = 0;
   delivery_wrpos = 0;
+  cp_quiet_count=delivery_detector_taps;
   delivery_gain = 1;
   delivery_sust_l = 0; delivery_sust_r = 0; delivery_sust_peak = 0;
   delivery_sust_target = 1; delivery_sust_smoothed = 1;
@@ -761,13 +810,6 @@ ub_cslow6.z=0;
     delivery_hist_l[i] = 0; delivery_hist_r[i] = 0;
     i += 1;
   );
-  mode_comp_wrpos = 0;
-  i = 0;
-  loop(mode_comp_buf_len,
-    mode_comp_l[i] = 0; mode_comp_r[i] = 0;
-    i += 1;
-  );
-
   i = 0;
   loop(fcs_buf_len,
     fcs_buf_l[i] = 0; fcs_buf_r[i] = 0; fcs_buf_ol[i] = 0; fcs_buf_or[i] = 0;
@@ -778,16 +820,6 @@ ub_cslow6.z=0;
     snub_p1_l[i] = 0; snub_p1_r[i] = 0; snub_p2_l[i] = 0; snub_p2_r[i] = 0;
     snub_p3_l[i] = 0; snub_p3_r[i] = 0; snub_p4_l[i] = 0; snub_p4_r[i] = 0;
     snub_p5_l[i] = 0; snub_p5_r[i] = 0; snub_p6_l[i] = 0; snub_p6_r[i] = 0;
-    i += 1;
-  );
-  i = 0;
-  loop(diag_xt2_buf_len,
-    diag_xt2_l[i] = 0; diag_xt2_r[i] = 0;
-    i += 1;
-  );
-  i = 0;
-  loop(diag_final_buf_len,
-    diag_final_l[i] = 0; diag_final_r[i] = 0;
     i += 1;
   );
   i = 0;
@@ -1002,121 +1034,12 @@ function fm_deemph(y k) instance(x1 primed) local(x)
   x;
 );
 
-function meter_to_db(x)
+function update_mode_latency_policy()
 (
-  x > 0.000001 ? lin2db(x) : -120;
-);
-
-function meter_over_db(x ref)
-(
-  x > ref ? lin2db(x / max(ref, 0.000001)) : 0;
-);
-
-function meter_note_activity(stage activity_db)
-(
-  activity_db > meter_last_activity_db ? (
-    meter_last_activity_db = activity_db;
-    meter_last_stage_internal = stage;
-    meter_stage_name = stage;
-  );
-);
-
-function reset_meter_state()
-(
-  meter_out_peak_l = 0;
-  meter_out_peak_r = 0;
-  meter_out_mid_peak = 0;
-  meter_out_side_peak = 0;
-  meter_final_in_mid_peak = 0;
-  meter_final_in_side_peak = 0;
-  meter_mb_clip_max_db = 0;
-  meter_preclip_max_db = 0;
-  meter_final_clip_max_db = 0;
-  meter_width_added_max_db = 0;
-  meter_over_ceiling_max_db = 0;
-  meter_gain_reduction1_max = 0;
-  meter_gain_reduction2_max = 0;
-  meter_gain_reduction3_max = 0;
-  meter_gain_reduction4_max = 0;
-  meter_gain_reduction5_max = 0;
-  meter_gain_reduction6_max = 0;
-  meter_band1_gain_reduction_value = 0;
-  meter_band2_gain_reduction_value = 0;
-  meter_band3_gain_reduction_value = 0;
-  meter_band4_gain_reduction_value = 0;
-  meter_band5_gain_reduction_value = 0;
-  meter_band6_gain_reduction_value = 0;
-  meter_last_activity_db = 0;
-  meter_last_stage_internal = 0;
-  meter_stage_name = 0;
-  meter_selected_value = -120;
-  meter_refresh_count = 0;
-
-  meter_cpu_count = 0;
-  meter_heavy_tick = 1;
-  meter_blk_mb_pre3 = meter_blk_mb_pre4 = meter_blk_mb_pre5 = meter_blk_mb_pre6 = 0;
-  meter_blk_mb_post3 = meter_blk_mb_post4 = meter_blk_mb_post5 = meter_blk_mb_post6 = 0;
-  meter_blk_gr_min1 = meter_blk_gr_min2 = meter_blk_gr_min3 = 1;
-  meter_blk_gr_min4 = meter_blk_gr_min5 = meter_blk_gr_min6 = 1;
-  meter_blk_us_pre4 = meter_blk_us_pre5 = meter_blk_us_pre6 = 0;
-  meter_blk_us_post4 = meter_blk_us_post5 = meter_blk_us_post6 = 0;
-  meter_blk_recomb_pre = meter_blk_recomb_post = 0;
-  meter_blk_guard_min = 1;
-  meter_blk_width_added_max = 1;
-  meter_blk_preclip_min = 1;
-  meter_blk_finalclip_pre = meter_blk_finalclip_post = 0;
-  meter_blk_overshoot_peak = 0;
-  meter_blk_safety_peak = 0;
-  meter_blk_safety_pre = meter_blk_safety_post = 0;
-);
-
-function refresh_meter_readout() local(old_selected_value old_stage_name)
-(
-  old_selected_value = meter_selected_value;
-  old_stage_name = meter_stage_name;
-
-  meter_view = floor(clamp(meter_view, 0, 16) + 0.5);
-  meter_stage_name = meter_last_stage_internal;
-  meter_selected_value = meter_view === 0 ? meter_to_db(meter_out_peak_l) :
-                         meter_view === 1 ? meter_to_db(meter_out_peak_r) :
-                         meter_view === 2 ? meter_to_db(meter_out_mid_peak) :
-                         meter_view === 3 ? meter_to_db(meter_out_side_peak) :
-                         meter_view === 4 ? meter_to_db(meter_final_in_mid_peak) :
-                         meter_view === 5 ? meter_to_db(meter_final_in_side_peak) :
-                         meter_view === 6 ? meter_mb_clip_max_db :
-                         meter_view === 7 ? meter_preclip_max_db :
-                         meter_view === 8 ? meter_final_clip_max_db :
-                         meter_view === 9 ? meter_over_ceiling_max_db :
-                         meter_view === 10 ? meter_gain_reduction1_max :
-                         meter_view === 11 ? meter_gain_reduction2_max :
-                         meter_view === 12 ? meter_gain_reduction3_max :
-                         meter_view === 13 ? meter_gain_reduction4_max :
-                         meter_view === 14 ? meter_gain_reduction5_max :
-                         meter_view === 15 ? meter_gain_reduction6_max :
-                                              meter_width_added_max_db;
-
-);
-
-function core_endpoint_latency(table smooth_mode) local(snub fin cls lim master profile)
-(
- snub=min(snub_buf_len-1,floor(srate_safe*table[50]*0.001+0.5));
- fin=min(fcs_buf_len-1,floor(srate_safe*table[65]*0.001+0.5));
- profile=table[2]===0 ? 0 : table[2]===1 ? 1.5 : 4;
- cls=floor(srate_safe*min(table[71],profile)*0.001+0.5);
- lim=floor(srate_safe*table[72]*0.001+0.5);
- master=smooth_mode ? min(master_buf_len-1,floor(srate_safe*0.010+0.5)) : 0;
- master+snub+fin+cls+lim+delivery_lookahead_spl;
-);
-
-function update_mode_latency_policy() local(core_latency)
-(
- core_mode===1 ? mode_latency_target_spl=max(core_endpoint_latency(core_stream_low,0),max(core_endpoint_latency(core_stream_mature,0),core_endpoint_latency(core_stream_high,0)))
- : core_mode===0 ? mode_latency_target_spl=max(core_endpoint_latency(core_podcast_low,0),max(core_endpoint_latency(core_podcast_middle,0),core_endpoint_latency(core_podcast_high,0)))
- : mode_latency_target_spl=max(core_endpoint_latency(core_smooth_low,1),max(core_endpoint_latency(core_smooth_middle,1),core_endpoint_latency(core_smooth_high,1)));
- core_latency=path_delay+hybrid_total_spl+delivery_lookahead_spl;
- cp_comp_new=min(mode_comp_buf_len-1,max(0,mode_latency_target_spl-core_latency));
- cp_comp_new!==mode_comp_delay_spl ? (cp_comp_old=mode_comp_delay_spl;mode_comp_delay_spl=cp_comp_new;cp_comp_fade=128;);
- pdc_delay=mode_latency_target_spl;pdc_bot_ch=0;pdc_top_ch=2;
+ tonal.up_timing(hybrid_limiter_spl,c16);
+ program_release_amount=core_mode===1 ? clamp(c37/6,0,1)*(1-c41) : 0;
+ pdc_delay=rate_supported ? mastering_lookahead_samps+effective_snubber_lookahead+hybrid_classifier_spl+tonal.delay+final_planner.delay+delivery_lookahead_spl : 0;
+ pdc_bot_ch=0;pdc_top_ch=2;
 );
 
 function core_stage(x a b) local(t)
@@ -1166,8 +1089,11 @@ function update_derived_params() local(dpos dneg)
 
   ceiling = db2lin(p079);
   cp_delivery_ceiling=cp_inward_float_ceiling(ceiling);
-  delivery_target = ceiling * db2lin(-0.25);
+  delivery_target = ceiling * db2lin(core_mode===1 ? -0.50 : -0.25);
+  cp_new_quiet=delivery_target*0.999999/max(1,cp_phase_l1);
+  cp_new_quiet!==cp_quiet_limit ? (cp_quiet_limit=cp_new_quiet;cp_quiet_count=delivery_detector_taps;);
   clip_ref = ceiling * 0.985;
+  early_shaver_deficit>0 ? clip_ref*=db2lin(-(2/3)*early_shaver_deficit);
   mb_ref = ceiling * 0.985;
 
   effective_snubber_lookahead = (xt2_section_mode !== 3 && c03 > 0) ? min(snub_buf_len - 1, floor(srate_safe * c03 * 0.001 + 0.5)) : 0;
@@ -1175,7 +1101,7 @@ function update_derived_params() local(dpos dneg)
   mastering_lookahead_samps = core_mode === 2 ? min(master_buf_len - 1, floor(srate_safe * 0.010 + 0.5)) : 0;
   master_startup_prime_window = floor(srate_safe * 0.350 + 0.5);
   master_startup_active_thresh = db2lin(-70);
-  delivery_lookahead_spl = min(delivery_buf_len - 2, floor(srate_safe * 0.00150 + 0.5));
+  delivery_lookahead_spl = min(delivery_buf_len - 2, max(2*delivery_detector_delay_spl+1,floor(srate_safe * 0.00150 + 0.5)));
   delivery_anticipation_spl = max(1, delivery_lookahead_spl - delivery_detector_delay_spl);
   delivery_ahead = 0;
   loop(delivery_anticipation_spl + 1,
@@ -1191,24 +1117,6 @@ function update_derived_params() local(dpos dneg)
   delivery_sust_attack_delay = max(1, ceil(0.00120*srate_safe/delivery_sust_div1)*delivery_sust_div1);
   delivery_sust_smooth_coeff = min(1, (10/delivery_sust_attack_delay)/8);
 
-  diag_stage = -1;
-  input_section_mode === 1 || input_section_mode === 2 ? diag_stage = 0;
-  agc_section_mode === 1 || agc_section_mode === 2 ? diag_stage = 1;
-  bass_section_mode === 1 || bass_section_mode === 2 ? diag_stage = 2;
-  xt2_section_mode === 1 || xt2_section_mode === 2 ? diag_stage = 3;
-  stereo_section_mode === 1 || stereo_section_mode === 2 ? diag_stage = 4;
-  final_section_mode === 1 || final_section_mode === 2 ? diag_stage = 5;
-
-  diag_stage >= 0 ? (
-    path_delay = 0;
-    diag_stage >= 2 ? path_delay += mastering_lookahead_samps;
-    diag_stage >= 3 ? path_delay += effective_snubber_lookahead;
-    diag_stage >= 5 ? path_delay += effective_final_lookahead;
-  ) : (
-    path_delay = mastering_lookahead_samps + effective_snubber_lookahead;
-    final_section_mode !== 3 ? path_delay += effective_final_lookahead;
-  );
-
   input_gain = db2lin(p002);
   agc_drive = db2lin(p010);
   density_pos_db = max(p035, 0);
@@ -1220,16 +1128,21 @@ function update_derived_params() local(dpos dneg)
   brilliance_gain = db2lin(p043);
   clip_drive_mb = db2lin(p048 * 0.60);
 
+  // Pre-protection drive is distinct from post-protection output trim.
   density_protection_drive_gain = db2lin(max(p048, 0) * 0.75);
   mb_work_ref = mb_ref / max(clip_drive_mb * density_clip_drive, 0.25);
   p069 = clamp(p069, -24, 6);
   final_threshold_drive_target = db2lin(-p069);
+  hybrid_min_gain=db2lin(-clamp(c34,0.1,6));
+  hybrid_quiet_threshold=db2lin(-60);
+  hybrid_guard_reject=max(c32,c09+0.1);
   output_gain = db2lin(output_trim_db);
   smooth_drive_rounder_amt = clamp(smooth_drive_rounder_pct, 0, 100) * 0.01;
   post_agc_smooth_drive_amt = clamp(p021, 0, 25) * 0.01;
   post_xt2_smooth_drive_amt = clamp(p052, 0, 50) * 0.01;
   post_agc_smooth_recovery_gain = db2lin(2.0 * clamp(p021, 0, 25) / 25.0);
   post_xt2_smooth_recovery_gain = db2lin(2.0 * clamp(p052, 0, 50) / 50.0);
+  // Calibrate the level after nonlinear protection, before Stereo and Final.
   density_output_gain = db2lin(clamp(p053, -12, 12));
 
   mb_clip_mix = p040 * 0.01;
@@ -1248,7 +1161,6 @@ function update_derived_params() local(dpos dneg)
   final_foundation_burden = clamp(final_backoff_db / 0.60, 0, 1);
   agc_target_base_db = c08;
   agc_target = db2lin(agc_target_base_db + agc_lift_state_db - 0.35 * final_backoff_db);
-  final_threshold_drive_target = db2lin(-p069);
   agc_max_gain = db2lin(c33);
   agc_min_gain = db2lin(-c12);
 
@@ -1278,9 +1190,13 @@ function update_derived_params() local(dpos dneg)
 
   agc_env_attack = exp(-1/(srate_safe * 0.045));
   agc_gain_attack = exp(-1/(srate_safe * 0.030));
-  band_attack = exp(-1/(srate_safe * 0.0012));
-  upper_band_attack = exp(-1/(srate_safe * 0.0024));
-  upper_mid_band_attack = exp(-1/(srate_safe * 0.0018));
+  // Approved 80% Stream anchor: the existing Density compressor cells run
+  // up to 4x slower (1.2/2.4/1.8 ms become 4.8/9.6/7.2 ms at full anchor
+  // authority), following the anchor weight so lower Auto-Adapt keeps the
+  // released cell timing. Release sides and thresholds are untouched.
+  band_attack = exp(-1/(srate_safe * 0.0012 * (1 + 3*c41)));
+  upper_band_attack = exp(-1/(srate_safe * 0.0024 * (1 + 3*c41)));
+  upper_mid_band_attack = exp(-1/(srate_safe * 0.0018 * (1 + 3*c41)));
   agc_release = exp(-1/(srate_safe * (0.080 + p016 * 0.085)));
   agc_lift_attack_tick = exp(-64/max(1, srate_safe * 6.0));
   agc_lift_release_tick = exp(-64/max(1, srate_safe * 1.5));
@@ -1295,10 +1211,8 @@ function update_derived_params() local(dpos dneg)
   low_band_release = band_release * (1 - low_release_stab) + low_band_release_base * low_release_stab;
   low_band_release_slow = band_release_slow * (1 - low_release_stab) + low_band_release_slow2 * low_release_stab;
   mb_event_attack = exp(-1/(srate_safe * 0.0040));
-  mb_event_release_fast = exp(-1/max(1, srate_safe * 0.004));
-  mb_event_release_slow = exp(-1/max(1, srate_safe * 0.060));
-  clip_attack = exp(-1/(srate_safe * (c02===0.8 ? 0.0008 : c02*0.001)));
-  clip_release = exp(-1/(srate_safe * (c30===45 ? 0.045 : c30*0.001)));
+  mb_event_release_fast = exp(-1/max(1, srate_safe * 0.004*c39));
+  mb_event_release_slow = exp(-1/max(1, srate_safe * 0.060*c39));
   final_threshold_smooth = exp(-1/(srate_safe * 0.010));
   recomb_attack = exp(-1/(srate_safe * 0.0007));
 
@@ -1327,15 +1241,12 @@ function update_derived_params() local(dpos dneg)
   upper_snub_curve_a = 1 - exp(-1/(srate_safe * 0.0022));
   upper_snub_gain_attack = exp(-1/(srate_safe * 0.00010));
   upper_snub_gain_release = exp(-1/(srate_safe * 0.0028));
-  density_round_fast_attack = exp(-1/(srate_safe * 0.0007));
-  density_round_fast_release = exp(-1/(srate_safe * 0.025));
-  density_round_slow_attack = exp(-1/(srate_safe * 0.015));
-  density_round_slow_release = exp(-1/(srate_safe * 0.120));
-  density_round_gate_attack = exp(-1/(srate_safe * 0.0005));
-  density_round_gate_release = exp(-1/(srate_safe * 0.004));
+
 
   hpf30_a = 1 - exp(-2*$pi*c04/srate_safe);
   agc_split_a = 1 - exp(-2*$pi*c01/srate_safe);
+  cp_i=0;loop(4,coh_biquad_set_lp(7100000+cp_i*9,c01,0.70710678118654752440);cp_i+=1;);
+  cp_i=4;loop(4,coh_biquad_set_hp(7100000+cp_i*9,c01,0.70710678118654752440);cp_i+=1;);
 
   x1_a = 1 - exp(-2*$pi*150*c10*0.01/srate_safe);
   x2_a = 1 - exp(-2*$pi*420*c10*0.01/srate_safe);
@@ -1348,6 +1259,13 @@ function update_derived_params() local(dpos dneg)
   dist_cancel_a = 1 - exp(-2*$pi*2200/srate_safe);
 
   mb_shape = clamp(p036, 0, 100) * 0.01;
+  cs_amount=mb_shape*mb_shape*(3-2*mb_shape);
+  cs_gain1=db2lin((c22===3 ? -0.04 : c22===4 ? -0.05 : 0)*cs_amount);
+  cs_gain2=db2lin((c22===3 ? 0.95 : c22===4 ? 0.93 : 0)*cs_amount);
+  cs_gain3=db2lin((c22===3 ? 1.68 : c22===4 ? 1.8 : 0)*cs_amount);
+  cs_gain4=db2lin((c22===3 ? 0.87 : c22===4 ? 0.61 : 0)*cs_amount);
+  cs_gain5=db2lin((c22===3 ? 0.47 : c22===4 ? 0.5 : 0)*cs_amount);
+  cs_gain6=db2lin((c22===3 ? 0.08 : c22===4 ? 0.02 : 0)*cs_amount);
   shape_hi_amt = max(0, (mb_shape - 0.35) / 0.65);
   shape_hi_amt *= shape_hi_amt;
   c31 ? shape_hi_amt *= c22===3 ? 0.18 : c22===4 ? 0.15 : 1;
@@ -1362,8 +1280,11 @@ function update_derived_params() local(dpos dneg)
   lim_depth_drop_db = 8.0 * lim_depth_norm * lim_depth_norm;
   lim_flat_db = -8.0 - 16.0 * lim_depth_norm * lim_depth_norm;
 
-  base_b1_thresh_db = -9.5;
-  base_b2_thresh_db = -11.5;
+  podcast_contour=core_mode===0 ? clamp((p009-25)/40,0,1) : 0;
+  podcast_low_makeup1=db2lin(6*podcast_contour);
+  podcast_low_makeup2=db2lin(5*podcast_contour);
+  base_b1_thresh_db = -9.5-4*podcast_contour;
+  base_b2_thresh_db = -11.5-3*podcast_contour;
   base_b3_thresh_db = -13.0;
   base_b4_thresh_db = -14.5;
   base_b5_thresh_db = -16.5;
@@ -1386,11 +1307,17 @@ function update_derived_params() local(dpos dneg)
   lim_work5_db = lim_nat5_db + (lim_ctrl5_db - lim_nat5_db) * shape_hi_amt;
   lim_work6_db = lim_nat6_db + (lim_ctrl6_db - lim_nat6_db) * shape_hi_amt;
 
+  lim_work1_db-=c37-(c38);
   lim_work1 = db2lin(lim_work1_db);
+  lim_work2_db-=c37-(c38*0.5);
   lim_work2 = db2lin(lim_work2_db);
+  lim_work3_db-=c37-(0);
   lim_work3 = db2lin(lim_work3_db);
+  lim_work4_db-=c37-(0);
   lim_work4 = db2lin(lim_work4_db);
+  lim_work5_db-=c37-(0);
   lim_work5 = db2lin(lim_work5_db);
+  lim_work6_db-=c37-(0);
   lim_work6 = db2lin(lim_work6_db);
 
   mb_presence_post_coeff = 0.42 - 0.16 * shape_hi_amt;
@@ -1420,14 +1347,20 @@ function update_derived_params() local(dpos dneg)
   b5_thresh_db = base_b5_thresh_db - 1.15 * shape_hi_amt;
   b6_thresh_db = base_b6_thresh_db - 1.35 * shape_hi_amt;
 
+  b1_thresh_db-=c37-(c38);
   b1_thresh = db2lin(b1_thresh_db);
+  b2_thresh_db-=c37-(c38*0.5);
   b2_thresh = db2lin(b2_thresh_db);
+  b3_thresh_db-=c37-(0);
   b3_thresh = db2lin(b3_thresh_db);
+  b4_thresh_db-=c37-(0);
   b4_thresh = db2lin(b4_thresh_db);
+  b5_thresh_db-=c37-(0);
   b5_thresh = db2lin(b5_thresh_db);
+  b6_thresh_db-=c37-(0);
   b6_thresh = db2lin(b6_thresh_db);
 
-  adaptive_bass_foundation_guard_active = stream_foundation_mix > 0.0000001;
+  adaptive_bass_foundation_guard_active = adaptive_bass_coupling > 0;
 
   adapt_bass_model_70_l.biquad_lp_set(70, 0.70710678);
   adapt_bass_model_70_r.biquad_lp_set(70, 0.70710678);
@@ -1469,7 +1402,8 @@ function update_derived_params() local(dpos dneg)
   adapt_bass_feedback_max_assist_db = 12.0;
 
   adapt_bass_amount = adaptive_bass_coupling;
-  adapt_bass_boost_scale = adaptive_bass_boost_curve(adapt_bass_amount);
+  cp_boost_coupling=core_mode===1 ? adaptive_bass_coupling+0.15*clamp((adaptive_bass_coupling-0.20)/0.30,0,1) : adaptive_bass_coupling;
+  adapt_bass_boost_scale = adaptive_bass_boost_curve(cp_boost_coupling);
   adapt_bass_cut_authority = adaptive_bass_cut_curve(adapt_bass_amount);
   adapt_bass_lab_max_cut_db = 5.0 * adapt_bass_cut_authority;
 
@@ -1655,161 +1589,244 @@ function hybrid_corr(now) local(best base lag si t off ai_abs bi_abs ai bi dot e
   max(0,best);
 );
 
-function core_compute_parameters(mode adapt) local(t foundation prep clean push low high i lv mv hv v weight cleanBy pushAbove lateFinal lateToneWithdraw makeupPrep pushMakeup lateHandoff)
+// Recovery21 coordinator: authored endpoints plus native interpolation, no sampled lookup.
+function core_compute_parameters(mode adapt)
+local(t foundation prep clean push lateToneWithdraw low high i lv mv hv v weight lateHandoff clipKeep upper thresholdWeight densityRamp speechPush blend mix agcStart agcEnd agcWeight x edge easedLinear entryFoundation entryDrive entryMakeup entryNet middle shaverWithdrawal entry net anchor_timing anchor_peak anchor_makeup)
 (
- t=smoothstep01(clamp(adapt/100,0,1));
- low=mode===1 ? core_stream_low : mode===0 ? core_podcast_low : core_smooth_low;
- high=mode===1 ? core_stream_high : mode===0 ? core_podcast_high : core_smooth_high;
+ adapt=clamp(adapt,0,100);
+ // Native c40 storage: net early Stream headroom deficit (Stream only).
+ c40=0;
  mode===1 ? (
   foundation=smoothstep01(clamp(adapt/70,0,1));
   prep=smoothstep01(clamp((adapt-70)/18,0,1));
   clean=smoothstep01(clamp((adapt-70)/14,0,1));
   push=smoothstep01(clamp((adapt-84)/16,0,1));
   lateToneWithdraw=smoothstep01(clamp((adapt-84)/6,0,1));
-  i=0;loop(84,
+  i=0;loop(85,
    lv=core_stream_low[i];mv=core_stream_mature[i];hv=core_stream_high[i];
    v=core_flags[i] ? (foundation<0.72 ? lv : mv) : lv+(mv-lv)*foundation;
    adapt>70 ? (
-    cleanBy=(i>=21 && i<=33) || i===35 || i===36 || i===37 || i===40 || i===41 || i===42 || i===43 || i===44 || i===45 || i===46 || i===47 || i===48 || i===49 || i===51 || i===53;
-    pushAbove=i===34 || i===52 || (i>=61 && i<=78);
-    weight=cleanBy ? clean : pushAbove ? push : prep;
-    core_flags[i] ? (
-     lateFinal=pushAbove;
-     v=lateFinal ? (adapt<90 ? mv : hv) : (weight<0.72 ? mv : hv);
-    ) : v=mv+(hv-mv)*weight;
+    weight=core_clean[i] ? clean : core_push[i] ? push : prep;
+    v=core_flags[i] ? (core_push[i] ? (adapt<90 ? mv : hv) : (weight<0.72 ? mv : hv)) : mv+(hv-mv)*weight;
    );
    core_values[i]=v;i+=1;
   );
-  adapt>84 ? (
-   core_values[41]*=1-lateToneWithdraw;
-   core_values[42]*=1-lateToneWithdraw;
-  );
+  adapt>84 ? (core_values[41]*=1-lateToneWithdraw;core_values[42]*=1-lateToneWithdraw;);
   adapt>70 ? (
    lateHandoff=adapt<=84 ? 0 : push;
    core_values[22]=core_stream_mature[22]+(core_stream_high[22]-core_stream_mature[22])*lateHandoff;
-   core_values[28]=core_stream_mature[28]+(core_stream_high[28]-core_stream_mature[28])*lateHandoff;
-   core_values[36]=core_stream_mature[36]+(core_stream_high[36]-core_stream_mature[36])*lateHandoff;
-   core_values[37]=core_stream_mature[37]+(core_stream_high[37]-core_stream_mature[37])*lateHandoff;
-   core_values[45]=floor(core_stream_mature[45]+(core_stream_high[45]-core_stream_mature[45])*lateHandoff+0.5);
+core_values[28]=core_stream_mature[28]+(core_stream_high[28]-core_stream_mature[28])*lateHandoff;
+core_values[36]=core_stream_mature[36]+(core_stream_high[36]-core_stream_mature[36])*lateHandoff;
+core_values[37]=core_stream_mature[37]+(core_stream_high[37]-core_stream_mature[37])*lateHandoff;
+core_values[45]=core_stream_mature[45]+(core_stream_high[45]-core_stream_mature[45])*lateHandoff;
   );
-  makeupPrep=smoothstep01(clamp((adapt-70)/8,0,1));
-  pushMakeup=pow(push,1.60);
-  adapt>70 && adapt<=84 ? core_values[52]=core_stream_mature[52]+(2.25-core_stream_mature[52])*makeupPrep;
-  adapt>84 ? core_values[52]=2.25+(core_stream_high[52]-2.25)*pushMakeup;
-  adapt>70 ? core_values[8]=20+30*smoothstep01(clamp((adapt-70)/18,0,1));
-  adapt>=88 ? core_values[8]=50;
-  adapt<=10 ? core_values[8]=20+30*smoothstep01(clamp(adapt/10,0,1))
-  : adapt<20 ? core_values[8]=50+(56+(20-56)*smoothstep01(20/70)-50)*smoothstep01((adapt-10)/10);
+  clipKeep=1-smoothstep01(clamp((adapt-38)/(45.58981979630933-38),0,1));
+  core_values[40]*=clipKeep;core_values[51]*=clipKeep;
+  adapt>70 ? core_values[39]=24;
+  core_values[31]=20+30*foundation;
+  adapt>46 && adapt<84 ? (
+   agcWeight=smoothstep01(clamp((adapt-46)/38,0,1));
+   agcStart=20+15*smoothstep01(46/50);agcEnd=35+15*smoothstep01(14/18);
+   core_values[8]=agcStart+(agcEnd-agcStart)*agcWeight;
+  ) : core_values[8]=20+15*smoothstep01(clamp(adapt/50,0,1))+15*smoothstep01(clamp((adapt-70)/18,0,1));
+  core_values[10]=-17+3*foundation+4*push;
+  core_values[11]=14+4*foundation;core_values[12]=14+4*foundation+6*push;
+  core_values[5]=1;core_values[6]=14;core_values[7]=1;
+  core_values[53]=adapt<=50 ? 100+50*smoothstep01(clamp(adapt/50,0,1)) : 150;
+  core_values[66]=-0.4*(1-smoothstep01(clamp((adapt-50)/20,0,1)));
+  core_values[35]=100*smoothstep01(clamp(adapt/100,0,1));
+  upper=smoothstep01(clamp((adapt-90)/10,0,1));
+  adapt<=46 ? (
+   net=-4.5+4.5*smoothstep01(clamp(adapt/31,0,1))+1.5*smoothstep01(clamp(adapt/46,0,1));
+   core_values[52]=net-0.75*max(core_values[47],0);
+  ) : adapt<=84 ? (
+   x=(adapt-46)/38;edge=0.15;
+   easedLinear=x<edge ? x*x/(2*edge*(1-edge)) : x>1-edge ? 1-(1-x)*(1-x)/(2*edge*(1-edge)) : (x-edge/2)/(1-edge);
+   thresholdWeight=0.4*smoothstep01(x)+0.6*easedLinear;
+   core_values[80]=6*thresholdWeight;
+   entryFoundation=smoothstep01(46/70);
+   // Mirror native peak-protection trajectory and transfer of nominal gain.
+   i=47;loop(3,
+    entry=core_stream_low[i]+(core_stream_mature[i]-core_stream_low[i])*entryFoundation;
+    core_values[i]=entry+(core_stream_high[i]-entry)*thresholdWeight;i+=1;
+   );
+   entry=core_stream_low[43]+(core_stream_mature[43]-core_stream_low[43])*entryFoundation;
+   core_values[43]=entry+(core_stream_high[43]-entry)*thresholdWeight;
+   entryDrive=core_stream_low[47]+(core_stream_mature[47]-core_stream_low[47])*entryFoundation;
+   entryMakeup=core_stream_low[52]+(core_stream_mature[52]-core_stream_low[52])*entryFoundation;
+   entryNet=entryMakeup+0.75*max(entryDrive,0);
+   core_values[52]=entryNet+(6-entryNet)*thresholdWeight-0.75*max(core_values[47],0);
+   adapt<84 ? core_values[52]+=(1.5-entryNet)*(1-smoothstep01(x));
+  ) : adapt>84 && adapt<=90 ? (
+   thresholdWeight=smoothstep01(clamp((adapt-84)/6,0,1));
+   core_values[80]=6+thresholdWeight;core_values[52]=6+3*thresholdWeight;core_values[38]=60+25*thresholdWeight;
+  ) : adapt>90 ? (
+   core_values[80]=7+upper;core_values[52]=9+1.5*upper+0.6*smoothstep01(clamp((adapt-90)/5,0,1));
+   core_values[38]=85+15*upper;core_values[81]=4*upper;core_values[82]=1+0.2*upper;core_values[32]=4+20*upper;
+  );
+  core_values[34]+=5.6*smoothstep01(clamp((adapt-86)/14,0,1));
+  middle=smoothstep01(clamp((adapt-46)/38,0,1));
+  shaverWithdrawal=adapt<84 ? smoothstep01(14/30)*middle*(2-middle) : smoothstep01(clamp((adapt-70)/30,0,1));
+  core_values[67]*=1-0.75*shaverWithdrawal;
+  adapt<28 ? (
+   densityRamp=smoothstep01(clamp(adapt/28,0,1));
+   core_values[34]*=densityRamp;
+  );
+  adapt<32 ? (
+   densityRamp=smoothstep01(clamp(adapt/32,0,1));
+   core_values[36]=25+(core_values[36]-25)*densityRamp;
+  );
+  // Bound nonlinear participation while the low/middle gain rises.
+  adapt<84 ? core_values[67]*=1-0.25*smoothstep01(clamp(adapt/15,0,1))*(1-smoothstep01(clamp((adapt-46)/38,0,1)));
+  // Classic-only transition trim; preserve the LR4/midrange anchor.
+  adapt<45.58981979630933 ? core_values[52]-=0.35*smoothstep01(clamp((adapt-24)/(45.58981979630933-24),0,1));
+  // Native c40: recover only the net early headroom deficit, computed from
+  // the released schedule before the approved anchor approaches.
+  c40=clamp(-(core_values[52]+0.75*max(core_values[47],0)),0,4.5);
+  // Approved 80% anchor (private December 1 research). Below 46% the
+  // released behavior is untouched; from there the anchor authority rises
+  // to the approved 80% state and holds it. Two staged weights: the
+  // anchor's peak-control character (serial event source, shaver gates,
+  // limiter-fork mix) establishes by 65%, while the cell timing, lookahead
+  // timing and upstream makeup converge at the 80% anchor. Upstream makeup
+  // ramps above the anchor instead of re-introducing the earlier
+  // final-threshold push.
+  anchor_timing=adapt<=46 ? 0 : adapt>=80 ? 1 : smoothstep01((adapt-46)/34);
+  anchor_peak=adapt<=46 ? 0 : adapt>=65 ? 1 : smoothstep01((adapt-46)/19);
+  core_values[83]=anchor_timing;core_values[84]=anchor_peak;
+  anchor_timing>0 || anchor_peak>0 ? (
+   anchor_makeup=adapt<=80 ? 6.6 : 6.6+0.225*(adapt-80);
+   anchor_peak>0 ? (
+    core_values[67]+=(100-core_values[67])*anchor_peak;
+    core_values[73]+=(-6-core_values[73])*anchor_peak;
+    core_values[74]+=(-12-core_values[74])*anchor_peak;
+    core_values[75]+=(0.999-core_values[75])*anchor_peak;
+   );
+   core_values[70]+=(5-core_values[70])*anchor_timing;
+   core_values[72]+=(2.4-core_values[72])*anchor_timing;
+   core_values[50]+=(1.5-core_values[50])*anchor_timing;
+   core_values[69]+=(2.02-core_values[69])*anchor_timing;
+   core_values[38]+=(100-core_values[38])*anchor_timing;
+   core_values[52]+=(anchor_makeup-core_values[52])*anchor_timing;
+   adapt>80 ? core_values[2]=1;
+  );
+  core_values[3]=0;core_values[14]=2;
  ) : mode===0 ? (
   low=adapt<=50 ? core_podcast_low : core_podcast_middle;
   high=adapt<=50 ? core_podcast_middle : core_podcast_high;
   t=smoothstep01(clamp((adapt<=50 ? adapt : adapt-50)/50,0,1));
-  i=0;loop(84,
+  i=0;loop(85,
    lv=low[i];hv=high[i];
-   v=(core_flags[i] && !(i===50 || i===65)) ? (t<0.72 ? lv : hv) : lv+(hv-lv)*t;
-   core_values[i]=v;i+=1;
+   core_values[i]=(core_flags[i] && i!==50) ? (t<0.72 ? lv : hv) : lv+(hv-lv)*t;i+=1;
   );
-  core_values[8]=adapt<=50 ? 10+40*smoothstep01(clamp((adapt-20)/30,0,1)) : 50;
-  core_values[44]=adapt<70 ? 2 : (adapt<90 ? 3 : 4);
-  core_values[79]=adapt<90 ? 0 : 1;
+  core_values[77]=adapt<90 ? 0 : 1;
   adapt>50 ? (
    core_values[45]=floor(100+50*smoothstep01(clamp((adapt-50)/20,0,1))+0.5);
    core_values[52]=core_podcast_middle[52]+(core_podcast_high[52]-core_podcast_middle[52])*smoothstep01(clamp((adapt-70)/30,0,1));
   );
+  speechPush=smoothstep01(clamp(adapt/100,0,1));
+  core_values[14]=2;core_values[44]=4;core_values[8]=25+40*speechPush;
+  core_values[39]=10+14*speechPush;core_values[40]=5.8+4.2*speechPush;core_values[51]=10*speechPush;
+  core_values[52]+=0.8*smoothstep01(clamp((adapt-50)/10,0,1))*(1-smoothstep01(clamp((adapt-80)/20,0,1)));
  ) : (
   low=adapt<=90 ? core_smooth_low : core_smooth_middle;
   high=adapt<=90 ? core_smooth_middle : core_smooth_high;
   t=smoothstep01(clamp(adapt<=90 ? adapt/90 : (adapt-90)/10,0,1));
-  i=0;loop(84,
+  i=0;loop(85,
    lv=low[i];hv=high[i];
-   v=adapt<=90 && core_flags[i] ? (t<0.72 ? lv : hv) : lv+(hv-lv)*t;
-   core_values[i]=v;i+=1;
+   core_values[i]=(adapt<=90 && core_flags[i]) ? (t<0.72 ? lv : hv) : lv+(hv-lv)*t;i+=1;
   );
+  core_values[32]=8*smoothstep01(clamp((adapt-50)/50,0,1));
+  core_values[34]=0;core_values[36]=0;core_values[51]=0;core_values[66]=0;
+  blend=core_values[38]*0.01;mix=blend*(0.85+0.15*blend);
+  core_values[52]=-20*log10(1-mix+mix*pow(10,-1.5/20));
  );
+ core_values[61]=core_values[61]%4+4;
  p001=core_values[0];
- p002=core_values[1];
- p003=core_values[2];
- p004=core_values[3];
- c17=core_values[4];
- p006=core_values[5];
- c04=core_values[6];
- c29=core_values[7];
- p009=core_values[8];
- p010=core_values[9];
- c08=core_values[10];
- c33=core_values[11];
- c12=core_values[12];
- c01=core_values[13];
- c26=core_values[14];
- p016=core_values[15];
- p017=core_values[16];
- p018=core_values[17];
- p019=core_values[18];
- p020=core_values[19];
- p021=core_values[20];
- p022=core_values[21];
- p023=core_values[22];
- c15=core_values[23];
- c35=core_values[24];
- c06=core_values[25];
- p027=core_values[26];
- p028=core_values[27];
- p029=core_values[28];
- p030=core_values[29];
- p031=core_values[30];
- p032=core_values[31];
- p033=core_values[32];
- p034=core_values[33];
- p035=core_values[34];
- p036=core_values[35];
- p037=core_values[36];
- p038=core_values[37];
- p039=core_values[38];
- p040=core_values[39];
- p041=core_values[40];
- p042=core_values[41];
- p043=core_values[42];
- p044=core_values[43];
- c22=core_values[44];
- c10=core_values[45];
- c31=core_values[46];
- p048=core_values[47];
- p049=core_values[48];
- p050=core_values[49];
- c03=core_values[50];
- p052=core_values[51];
- p053=core_values[52];
- p054=core_values[53];
- p055=core_values[54];
- c27=core_values[55];
- c14=core_values[56];
- c36=core_values[57];
- c05=core_values[58];
- c19=core_values[59];
- p061=core_values[60];
- p062=core_values[61];
- p063=core_values[62];
- p064=core_values[63];
- p065=core_values[64];
- c25=core_values[65];
- c02=core_values[66];
- c30=core_values[67];
- p069=core_values[68];
- c11=core_values[69];
- c34=core_values[70];
- c07=core_values[71];
- c21=core_values[72];
- c16=core_values[73];
- c28=core_values[74];
- c09=core_values[75];
- c32=core_values[76];
- c13=core_values[77];
- p079=mode===2 ? core_values[78] : 0;
- p080=core_values[79];
- c24=core_values[80];
- c18=core_values[81];
- c20=core_values[82];
- c23=core_values[83];
+p002=clamp(core_values[1],-18,18);
+p003=floor(clamp(core_values[2],0,2)+0.5);
+p004=floor(clamp(core_values[3],0,6)+0.5);
+c17=floor(core_values[4]+0.5);
+p006=floor(clamp(core_values[5],0,1)+0.5);
+c04=floor(core_values[6]+0.5);
+c29=floor(core_values[7]+0.5);
+p009=clamp(core_values[8],0,100);
+p010=clamp(core_values[9],-12,12);
+c08=core_values[10];
+c33=core_values[11];
+c12=core_values[12];
+c01=floor(core_values[13]+0.5);
+c26=floor(core_values[14]+0.5);
+p016=clamp(core_values[15],1,10);
+p017=clamp(core_values[16],0,100);
+p018=clamp(core_values[17],-80,-20);
+p019=clamp(core_values[18],10,120);
+p020=clamp(core_values[19],0,100);
+p021=clamp(core_values[20],0,25);
+p022=clamp(core_values[21],0,100);
+p023=clamp(core_values[22],0,10);
+c15=floor(core_values[23]+0.5);
+c35=core_values[24];
+c06=floor(core_values[25]+0.5);
+p027=clamp(core_values[26],0,100);
+p028=clamp(core_values[27],0,100);
+p029=clamp(core_values[28],0,100);
+p030=clamp(core_values[29],0,100);
+p031=clamp(core_values[30],0,100);
+p032=clamp(core_values[31],0,100);
+p033=clamp(core_values[32],0,100);
+p034=clamp(core_values[33],0,100);
+p035=clamp(core_values[34],-12,12);
+p036=clamp(core_values[35],0,100);
+p037=clamp(core_values[36],0,100);
+p038=clamp(core_values[37],0,100);
+p039=clamp(core_values[38],0,100);
+p040=clamp(core_values[39],0,100);
+p041=clamp(core_values[40],0,10);
+p042=clamp(core_values[41],-6,6);
+p043=clamp(core_values[42],-6,6);
+p044=clamp(core_values[43],0,100);
+c22=floor(core_values[44]+0.5);
+c10=floor(core_values[45]+0.5);
+c31=floor(core_values[46]+0.5);
+p048=clamp(core_values[47],-6,12);
+p049=clamp(core_values[48],0,100);
+p050=clamp(core_values[49],0,100);
+c03=core_values[50];
+p052=clamp(core_values[51],0,50);
+p053=clamp(core_values[52],-12,12);
+p054=clamp(core_values[53],0,150);
+p055=floor(clamp(core_values[54],0,3)+0.5);
+c27=core_values[55];
+c14=floor(core_values[56]+0.5);
+c36=core_values[57];
+c05=core_values[58];
+c19=core_values[59];
+p061=floor(clamp(core_values[60],0,4)+0.5);
+p062=floor(clamp(core_values[61],0,7)+0.5);
+p063=clamp(core_values[62],0,100);
+p064=clamp(core_values[63],0,100);
+p065=clamp(core_values[64],0,100);
+c25=core_values[65];
+p069=clamp(core_values[66],-24,6);
+c11=core_values[67];
+c34=core_values[68];
+c07=core_values[69];
+c21=core_values[70];
+c16=core_values[71];
+c28=core_values[72];
+c09=core_values[73];
+c32=core_values[74];
+c13=core_values[75];
+p079=clamp(core_values[76],-6,0);
+p080=floor(clamp(core_values[77],0,3)+0.5);
+c20=floor(core_values[78]+0.5);
+c23=floor(core_values[79]+0.5);
+c37=core_values[80];
+c38=core_values[81];
+c39=core_values[82];
+c41=core_values[83];
+c42=core_values[84];
  p001=mode===1 ? 1 : mode===0 ? 0 : 3;
 );
 
@@ -1833,7 +1850,9 @@ cp_freq[9]=2800;
 cp_freq[10]=4300;
 cp_freq[11]=6500;
 
-srate_safe = (srate >= 8000 && srate <= 768000) ? srate : 48000;
+rate_supported = srate >= 8000 && srate <= 768000;
+srate_safe = rate_supported ? srate : 48000;
+ tonal.up_prepare(7200000,1);final_planner.up_prepare(7300000,0);
 ext_tail_size = -2;
 
 agc_lgain = 1;
@@ -1844,7 +1863,6 @@ final_foundation_burden = 0;
 final_load_counter = 0;
 startup_activity = 0;
 final_threshold_drive_s = 1;
-final_threshold_guard_gain = 1;
 
 gui_tab = 0;
 gui_active_slider = -1;
@@ -1857,8 +1875,14 @@ gui_peak_in_l_sample = 0;
 gui_peak_in_r_sample = 0;
 gui_peak_in_l = 0;
 gui_peak_in_r = 0;
+gui_peak_out_l_sample = 0;
+gui_peak_out_r_sample = 0;
+gui_peak_out_l = 0;
+gui_peak_out_r = 0;
 gui_peak_hold_in = 20000;
-20000[] = -60;
+gui_peak_hold_out = 20001;
+gui_peak_hold_in[] = -60;
+gui_peak_hold_out[] = -60;
 gui_theme_bg = 0x101316;
 gui_theme_panel = 0x181D22;
 gui_theme_accent = 0x14B8D4;
@@ -1910,16 +1934,6 @@ snub_p4_l = 1020480;  snub_p4_r = 1022528;
 snub_p5_l = 1024576;  snub_p5_r = 1026624;
 snub_p6_l = 1028672;  snub_p6_r = 1030720;
 
-diag_xt2_buf_len = 2048;
-diag_xt2_l = 1032768;
-diag_xt2_r = 1034816;
-diag_xt2_wrpos = 0;
-
-diag_final_buf_len = 2048;
-diag_final_l = 1036864;
-diag_final_r = 1038912;
-diag_final_wrpos = 0;
-
 master_buf_len = 8192;
 master_buf_l = 1040960;
 master_buf_r = 1049152;
@@ -1932,6 +1946,8 @@ master_startup_age = 0;
 // Layout: [a0,a1,a2,b1,b2,x1,x2,y1,y2].
 shape_servo_gain1 = shape_servo_gain2 = shape_servo_gain3 = 1;
 shape_servo_gain4 = shape_servo_gain5 = shape_servo_gain6 = 1;
+  stream_air_mid_accum=stream_air_raw_accum=stream_air_driven_accum=stream_bass_accum=0;
+  stream_air_mid_level=stream_air_raw_level=stream_air_driven_level=stream_bass_level=0;
 shape_servo1_db = shape_servo2_db = shape_servo3_db = 0;
 shape_servo4_db = shape_servo5_db = shape_servo6_db = 0;
 shape_power_accum1 = shape_power_accum2 = shape_power_accum3 = 0;
@@ -1958,782 +1974,866 @@ shape_servo_gain_a = 1 - exp(-1/(srate_safe * 0.900));
 
 
 // Numbered Core endpoint data, generated from the native reference.
+// Authored native endpoints; generated by engineering/update-coordinator.py.
 core_stream_low=7000000;
-7000000[0]=1;
-7000001[0]=0;
-7000002[0]=1;
-7000003[0]=5;
-7000004[0]=100;
-7000005[0]=0;
-7000006[0]=50;
-7000007[0]=0;
-7000008[0]=56;
-7000009[0]=0;
-7000010[0]=-17;
-7000011[0]=14;
-7000012[0]=14;
-7000013[0]=200;
-7000014[0]=0;
-7000015[0]=5;
-7000016[0]=78;
-7000017[0]=-30;
-7000018[0]=50;
-7000019[0]=55;
-7000020[0]=12;
-7000021[0]=50;
-7000022[0]=3.6000000000000001;
-7000023[0]=65;
-7000024[0]=1.3999999999999999;
-7000025[0]=0;
-7000026[0]=76;
-7000027[0]=42;
-7000028[0]=66;
-7000029[0]=74;
-7000030[0]=12;
-7000031[0]=65;
-7000032[0]=32;
-7000033[0]=6;
-7000034[0]=3.5;
-7000035[0]=0;
-7000036[0]=84;
-7000037[0]=50;
-7000038[0]=0;
-7000039[0]=16;
-7000040[0]=10;
-7000041[0]=2.2999999999999998;
-7000042[0]=3.2000000000000002;
-7000043[0]=50;
-7000044[0]=2;
-7000045[0]=100;
-7000046[0]=0;
-7000047[0]=-0.80000000000000004;
-7000048[0]=46;
-7000049[0]=20;
-7000050[0]=0.72999999999999998;
-7000051[0]=12;
-7000052[0]=0;
-7000053[0]=100;
-7000054[0]=3;
-7000055[0]=0;
-7000056[0]=1;
-7000057[0]=92;
-7000058[0]=200;
-7000059[0]=50;
-7000060[0]=0;
-7000061[0]=2;
-7000062[0]=44;
-7000063[0]=38;
-7000064[0]=100;
-7000065[0]=0.54000000000000004;
-7000066[0]=0.80000000000000004;
-7000067[0]=45;
-7000068[0]=-0.80000000000000004;
-7000069[0]=100;
-7000070[0]=6;
-7000071[0]=2;
-7000072[0]=2;
-7000073[0]=30;
-7000074[0]=8;
-7000075[0]=-20;
-7000076[0]=-16;
-7000077[0]=0.96999999999999997;
-7000078[0]=0;
-7000079[0]=0;
-7000080[0]=0;
-7000081[0]=0;
-7000082[0]=0;
-7000083[0]=2;
-core_stream_mature=7000084;
-7000084[0]=1;
-7000085[0]=0;
-7000086[0]=1;
-7000087[0]=4;
-7000088[0]=100;
-7000089[0]=1;
-7000090[0]=50;
-7000091[0]=0;
-7000092[0]=20;
-7000093[0]=0.20000000000000001;
-7000094[0]=-14;
-7000095[0]=18;
-7000096[0]=18;
-7000097[0]=200;
-7000098[0]=0;
-7000099[0]=6.0999999999999996;
-7000100[0]=78;
-7000101[0]=-35;
-7000102[0]=50;
-7000103[0]=55;
-7000104[0]=14;
-7000105[0]=60;
-7000106[0]=3.6000000000000001;
-7000107[0]=65;
-7000108[0]=1.3999999999999999;
-7000109[0]=1;
-7000110[0]=76;
-7000111[0]=42;
-7000112[0]=50;
-7000113[0]=74;
-7000114[0]=12;
-7000115[0]=40;
-7000116[0]=40;
-7000117[0]=6;
-7000118[0]=3.2000000000000002;
-7000119[0]=0;
-7000120[0]=84;
-7000121[0]=50;
-7000122[0]=60;
-7000123[0]=24;
-7000124[0]=10;
-7000125[0]=2;
-7000126[0]=2;
-7000127[0]=51;
-7000128[0]=3;
-7000129[0]=100;
-7000130[0]=0;
-7000131[0]=4.2000000000000002;
-7000132[0]=18;
-7000133[0]=68;
-7000134[0]=0.72999999999999998;
-7000135[0]=20;
-7000136[0]=-2.6000000000000001;
-7000137[0]=150;
-7000138[0]=3;
-7000139[0]=0;
-7000140[0]=1;
-7000141[0]=92;
-7000142[0]=200;
-7000143[0]=50;
-7000144[0]=0;
-7000145[0]=0;
-7000146[0]=46;
-7000147[0]=26;
-7000148[0]=100;
-7000149[0]=0.54000000000000004;
-7000150[0]=0.10000000000000001;
-7000151[0]=35;
-7000152[0]=-1.3999999999999999;
-7000153[0]=100;
-7000154[0]=6;
-7000155[0]=2;
-7000156[0]=2;
-7000157[0]=30;
-7000158[0]=8;
-7000159[0]=-20;
-7000160[0]=-16;
-7000161[0]=0.96999999999999997;
-7000162[0]=0;
-7000163[0]=0;
-7000164[0]=0;
-7000165[0]=0;
-7000166[0]=0;
-7000167[0]=2;
-core_stream_high=7000168;
-7000168[0]=1;
-7000169[0]=0;
-7000170[0]=2;
-7000171[0]=1;
-7000172[0]=150;
-7000173[0]=1;
-7000174[0]=50;
-7000175[0]=1;
-7000176[0]=50;
-7000177[0]=0.20000000000000001;
-7000178[0]=-10;
-7000179[0]=18;
-7000180[0]=24;
-7000181[0]=200;
-7000182[0]=1;
-7000183[0]=6.0999999999999996;
-7000184[0]=78;
-7000185[0]=-30.02;
-7000186[0]=120;
-7000187[0]=0;
-7000188[0]=5;
-7000189[0]=50;
-7000190[0]=3;
-7000191[0]=65;
-7000192[0]=1.3999999999999999;
-7000193[0]=1;
-7000194[0]=50;
-7000195[0]=42;
-7000196[0]=0;
-7000197[0]=74;
-7000198[0]=32;
-7000199[0]=39;
-7000200[0]=39.5;
-7000201[0]=0.40000000000000036;
-7000202[0]=-7.2000000000000002;
-7000203[0]=20;
-7000204[0]=100;
-7000205[0]=100;
-7000206[0]=60;
-7000207[0]=0;
-7000208[0]=0;
-7000209[0]=0.95999999999999996;
-7000210[0]=3.1200000000000001;
-7000211[0]=100;
-7000212[0]=3;
-7000213[0]=150;
-7000214[0]=1;
-7000215[0]=-5.9999999999999991;
-7000216[0]=0;
-7000217[0]=80;
-7000218[0]=1.5;
-7000219[0]=0;
-7000220[0]=12;
-7000221[0]=150;
-7000222[0]=3;
-7000223[0]=0;
-7000224[0]=1;
-7000225[0]=92;
-7000226[0]=200;
-7000227[0]=50;
-7000228[0]=0;
-7000229[0]=0;
-7000230[0]=0;
-7000231[0]=14;
-7000232[0]=100;
-7000233[0]=1.5;
-7000234[0]=5;
-7000235[0]=70;
-7000236[0]=-3.6200000000000001;
-7000237[0]=100;
-7000238[0]=6;
-7000239[0]=4;
-7000240[0]=5;
-7000241[0]=64;
-7000242[0]=2;
-7000243[0]=-30;
-7000244[0]=-16.199999999999999;
-7000245[0]=0.80000000000000004;
-7000246[0]=0;
-7000247[0]=0;
-7000248[0]=0;
-7000249[0]=0;
-7000250[0]=0;
-7000251[0]=2;
-core_podcast_low=7000252;
-7000252[0]=0;
-7000253[0]=0;
-7000254[0]=0;
-7000255[0]=0;
-7000256[0]=100;
-7000257[0]=1;
-7000258[0]=50;
-7000259[0]=0;
-7000260[0]=10;
-7000261[0]=0.20000000000000001;
-7000262[0]=-14;
-7000263[0]=14;
-7000264[0]=14;
-7000265[0]=200;
-7000266[0]=0;
-7000267[0]=1.3599999999999999;
-7000268[0]=78;
-7000269[0]=-30;
-7000270[0]=15;
-7000271[0]=100;
-7000272[0]=0;
-7000273[0]=10;
-7000274[0]=0;
-7000275[0]=65;
-7000276[0]=1.3999999999999999;
-7000277[0]=1;
-7000278[0]=76;
-7000279[0]=42;
-7000280[0]=0;
-7000281[0]=74;
-7000282[0]=12;
-7000283[0]=39.5;
-7000284[0]=10;
-7000285[0]=6;
-7000286[0]=3.2000000000000002;
-7000287[0]=0;
-7000288[0]=84;
-7000289[0]=50;
-7000290[0]=60;
-7000291[0]=10;
-7000292[0]=5.8000000000000052;
-7000293[0]=1.3399999999999996;
-7000294[0]=1.5;
-7000295[0]=25;
-7000296[0]=2;
-7000297[0]=100;
-7000298[0]=0;
-7000299[0]=0.96000000000000119;
-7000300[0]=0;
-7000301[0]=20;
-7000302[0]=0.17999999999999999;
-7000303[0]=10;
-7000304[0]=-1.6400000000000001;
-7000305[0]=100;
-7000306[0]=3;
-7000307[0]=0;
-7000308[0]=1;
-7000309[0]=92;
-7000310[0]=200;
-7000311[0]=50;
-7000312[0]=0;
-7000313[0]=2;
-7000314[0]=46;
-7000315[0]=100;
-7000316[0]=100;
-7000317[0]=0.35999999999999999;
-7000318[0]=0.10000000000000001;
-7000319[0]=35;
-7000320[0]=-0.049999999999999961;
-7000321[0]=100;
-7000322[0]=6;
-7000323[0]=2;
-7000324[0]=2;
-7000325[0]=30;
-7000326[0]=8;
-7000327[0]=-20;
-7000328[0]=-16;
-7000329[0]=0.96999999999999997;
-7000330[0]=0;
-7000331[0]=0;
-7000332[0]=0;
-7000333[0]=0;
-7000334[0]=0;
-7000335[0]=2;
-core_podcast_high=7000336;
-7000336[0]=0;
-7000337[0]=0;
-7000338[0]=1;
-7000339[0]=0;
-7000340[0]=100;
-7000341[0]=1;
-7000342[0]=50;
-7000343[0]=0;
-7000344[0]=50;
-7000345[0]=0.20000000000000001;
-7000346[0]=-14;
-7000347[0]=14;
-7000348[0]=14;
-7000349[0]=200;
-7000350[0]=0;
-7000351[0]=6.0999999999999996;
-7000352[0]=100;
-7000353[0]=-30;
-7000354[0]=10;
-7000355[0]=55;
-7000356[0]=0;
-7000357[0]=30;
-7000358[0]=3.6000000000000001;
-7000359[0]=65;
-7000360[0]=1.3999999999999999;
-7000361[0]=1;
-7000362[0]=76;
-7000363[0]=42;
-7000364[0]=0;
-7000365[0]=74;
-7000366[0]=12;
-7000367[0]=39.5;
-7000368[0]=10;
-7000369[0]=6;
-7000370[0]=3.2000000000000002;
-7000371[0]=0;
-7000372[0]=100;
-7000373[0]=50;
-7000374[0]=60;
-7000375[0]=10;
-7000376[0]=5.8000000000000052;
-7000377[0]=2.54;
-7000378[0]=3.0480000000000005;
-7000379[0]=25;
-7000380[0]=4;
-7000381[0]=150;
-7000382[0]=0;
-7000383[0]=0.96000000000000119;
-7000384[0]=0;
-7000385[0]=20;
-7000386[0]=0.72999999999999998;
-7000387[0]=10;
-7000388[0]=2.6319999999999997;
-7000389[0]=100;
-7000390[0]=3;
-7000391[0]=0;
-7000392[0]=1;
-7000393[0]=92;
-7000394[0]=200;
-7000395[0]=50;
-7000396[0]=0;
-7000397[0]=2;
-7000398[0]=46;
-7000399[0]=100;
-7000400[0]=100;
-7000401[0]=0.54000000000000004;
-7000402[0]=0.10000000000000001;
-7000403[0]=35;
-7000404[0]=-0.07999999999999996;
-7000405[0]=100;
-7000406[0]=6;
-7000407[0]=2;
-7000408[0]=2;
-7000409[0]=30;
-7000410[0]=8;
-7000411[0]=-20;
-7000412[0]=-16;
-7000413[0]=0.96999999999999997;
-7000414[0]=-0.053999999999999999;
-7000415[0]=1;
-7000416[0]=0;
-7000417[0]=0;
-7000418[0]=0;
-7000419[0]=2;
-core_smooth_low=7000420;
-7000420[0]=3;
-7000421[0]=0;
-7000422[0]=2;
-7000423[0]=0;
-7000424[0]=100;
-7000425[0]=0;
-7000426[0]=50;
-7000427[0]=0;
-7000428[0]=0;
-7000429[0]=0;
-7000430[0]=-17;
-7000431[0]=9;
-7000432[0]=14;
-7000433[0]=200;
-7000434[0]=0;
-7000435[0]=6.5;
-7000436[0]=0;
-7000437[0]=-70;
-7000438[0]=50;
-7000439[0]=0;
-7000440[0]=0;
-7000441[0]=0;
-7000442[0]=0;
-7000443[0]=65;
-7000444[0]=1.3999999999999999;
-7000445[0]=0;
-7000446[0]=0;
-7000447[0]=0;
-7000448[0]=0;
-7000449[0]=0;
-7000450[0]=0;
-7000451[0]=0;
-7000452[0]=25;
-7000453[0]=0;
-7000454[0]=-0.40000000000000002;
-7000455[0]=0;
-7000456[0]=10;
-7000457[0]=50;
-7000458[0]=0;
-7000459[0]=20;
-7000460[0]=6;
-7000461[0]=0;
-7000462[0]=0;
-7000463[0]=0;
-7000464[0]=2;
-7000465[0]=100;
-7000466[0]=0;
-7000467[0]=0;
-7000468[0]=0;
-7000469[0]=32;
-7000470[0]=1.5;
-7000471[0]=12;
-7000472[0]=-1.6000000000000001;
-7000473[0]=100;
-7000474[0]=3;
-7000475[0]=0;
-7000476[0]=1;
-7000477[0]=92;
-7000478[0]=200;
-7000479[0]=50;
-7000480[0]=0;
-7000481[0]=0;
-7000482[0]=100;
-7000483[0]=60;
-7000484[0]=100;
-7000485[0]=1.5;
-7000486[0]=0.80000000000000004;
-7000487[0]=45;
-7000488[0]=-0.55999999999999983;
-7000489[0]=100;
-7000490[0]=6;
-7000491[0]=2;
-7000492[0]=2;
-7000493[0]=30;
-7000494[0]=8;
-7000495[0]=-20;
-7000496[0]=-16;
-7000497[0]=0.96999999999999997;
-7000498[0]=-0.10000000000000001;
-7000499[0]=0;
-7000500[0]=0;
-7000501[0]=0;
-7000502[0]=0;
-7000503[0]=2;
-core_smooth_middle=7000504;
-7000504[0]=4;
-7000505[0]=0;
-7000506[0]=2;
-7000507[0]=2;
-7000508[0]=100;
-7000509[0]=0;
-7000510[0]=50;
-7000511[0]=0;
-7000512[0]=0;
-7000513[0]=0;
-7000514[0]=-17;
-7000515[0]=9;
-7000516[0]=14;
-7000517[0]=200;
-7000518[0]=0;
-7000519[0]=6.2000000000000002;
-7000520[0]=35;
-7000521[0]=-70;
-7000522[0]=50;
-7000523[0]=0;
-7000524[0]=0;
-7000525[0]=0;
-7000526[0]=0;
-7000527[0]=65;
-7000528[0]=1.3999999999999999;
-7000529[0]=0;
-7000530[0]=0;
-7000531[0]=8;
-7000532[0]=35;
-7000533[0]=55;
-7000534[0]=0;
-7000535[0]=0;
-7000536[0]=8;
-7000537[0]=0;
-7000538[0]=2;
-7000539[0]=0;
-7000540[0]=48;
-7000541[0]=14;
-7000542[0]=100;
-7000543[0]=14;
-7000544[0]=10;
-7000545[0]=0;
-7000546[0]=0;
-7000547[0]=0;
-7000548[0]=2;
-7000549[0]=100;
-7000550[0]=0;
-7000551[0]=0;
-7000552[0]=60;
-7000553[0]=92;
-7000554[0]=1.5;
-7000555[0]=34;
-7000556[0]=-0.40000000000000002;
-7000557[0]=100;
-7000558[0]=3;
-7000559[0]=0;
-7000560[0]=1;
-7000561[0]=92;
-7000562[0]=200;
-7000563[0]=50;
-7000564[0]=0;
-7000565[0]=0;
-7000566[0]=42;
-7000567[0]=42;
-7000568[0]=100;
-7000569[0]=1.5;
-7000570[0]=0.80000000000000004;
-7000571[0]=45;
-7000572[0]=-0.039999999999999869;
-7000573[0]=100;
-7000574[0]=6;
-7000575[0]=2;
-7000576[0]=2;
-7000577[0]=30;
-7000578[0]=8;
-7000579[0]=-20;
-7000580[0]=-16;
-7000581[0]=0.96999999999999997;
-7000582[0]=-0.10000000000000001;
-7000583[0]=0;
-7000584[0]=0;
-7000585[0]=0;
-7000586[0]=0;
-7000587[0]=2;
-core_podcast_middle=7001000;
-7001000[0]=0;
-7001001[0]=0;
-7001002[0]=1;
-7001003[0]=0;
-7001004[0]=100;
-7001005[0]=1;
-7001006[0]=50;
-7001007[0]=0;
-7001008[0]=50;
-7001009[0]=0.20000000000000001;
-7001010[0]=-14;
-7001011[0]=14;
-7001012[0]=14;
-7001013[0]=200;
-7001014[0]=0;
-7001015[0]=6.0999999999999996;
-7001016[0]=78;
-7001017[0]=-30;
-7001018[0]=50;
-7001019[0]=55;
-7001020[0]=14;
-7001021[0]=30;
-7001022[0]=3.6000000000000001;
-7001023[0]=65;
-7001024[0]=1.3999999999999999;
-7001025[0]=1;
-7001026[0]=76;
-7001027[0]=42;
-7001028[0]=0;
-7001029[0]=74;
-7001030[0]=12;
-7001031[0]=39.5;
-7001032[0]=10;
-7001033[0]=6;
-7001034[0]=3.2000000000000002;
-7001035[0]=0;
-7001036[0]=84;
-7001037[0]=50;
-7001038[0]=60;
-7001039[0]=10;
-7001040[0]=5.8000000000000052;
-7001041[0]=1.3399999999999996;
-7001042[0]=1.5;
-7001043[0]=25;
-7001044[0]=2;
-7001045[0]=100;
-7001046[0]=0;
-7001047[0]=0.96000000000000119;
-7001048[0]=0;
-7001049[0]=20;
-7001050[0]=0.72999999999999998;
-7001051[0]=10;
-7001052[0]=-1.6400000000000001;
-7001053[0]=100;
-7001054[0]=3;
-7001055[0]=0;
-7001056[0]=1;
-7001057[0]=92;
-7001058[0]=200;
-7001059[0]=50;
-7001060[0]=0;
-7001061[0]=2;
-7001062[0]=46;
-7001063[0]=100;
-7001064[0]=100;
-7001065[0]=0.54000000000000004;
-7001066[0]=0.10000000000000001;
-7001067[0]=35;
-7001068[0]=-0.049999999999999961;
-7001069[0]=100;
-7001070[0]=6;
-7001071[0]=2;
-7001072[0]=2;
-7001073[0]=30;
-7001074[0]=8;
-7001075[0]=-20;
-7001076[0]=-16;
-7001077[0]=0.96999999999999997;
-7001078[0]=0;
-7001079[0]=0;
-7001080[0]=0;
-7001081[0]=0;
-7001082[0]=0;
-7001083[0]=2;
-core_smooth_low[78]=0;core_smooth_middle[78]=0;
-core_smooth_high=7001200;
-cp_copy_i=0;loop(84,core_smooth_high[cp_copy_i]=core_smooth_middle[cp_copy_i];cp_copy_i+=1;);
-core_smooth_high[78]=-0.10000000000000001;
-core_smooth_high[66]=5;
-core_smooth_high[71]=2.02;
-core_smooth_high[72]=5;
-core_smooth_high[74]=2.3999999999999999;
-core_smooth_high[75]=-6;
-core_smooth_high[76]=-12;
-core_smooth_high[77]=0.999;
-core_flags=7000588;core_values=7000672;
-core_flags[0]=1;
-core_flags[1]=0;
-core_flags[2]=1;
-core_flags[3]=1;
-core_flags[4]=1;
-core_flags[5]=1;
-core_flags[6]=1;
-core_flags[7]=1;
-core_flags[8]=0;
-core_flags[9]=0;
-core_flags[10]=1;
-core_flags[11]=1;
-core_flags[12]=1;
-core_flags[13]=1;
-core_flags[14]=1;
-core_flags[15]=0;
-core_flags[16]=0;
-core_flags[17]=0;
-core_flags[18]=0;
-core_flags[19]=0;
-core_flags[20]=0;
-core_flags[21]=0;
-core_flags[22]=0;
-core_flags[23]=1;
-core_flags[24]=1;
-core_flags[25]=1;
-core_flags[26]=0;
-core_flags[27]=0;
-core_flags[28]=0;
-core_flags[29]=0;
-core_flags[30]=0;
-core_flags[31]=0;
-core_flags[32]=0;
-core_flags[33]=0;
-core_flags[34]=0;
-core_flags[35]=0;
-core_flags[36]=0;
-core_flags[37]=0;
-core_flags[38]=0;
-core_flags[39]=0;
-core_flags[40]=0;
-core_flags[41]=0;
-core_flags[42]=0;
-core_flags[43]=0;
-core_flags[44]=1;
-core_flags[45]=1;
-core_flags[46]=1;
-core_flags[47]=0;
-core_flags[48]=0;
-core_flags[49]=0;
-core_flags[50]=1;
-core_flags[51]=0;
-core_flags[52]=0;
-core_flags[53]=0;
-core_flags[54]=1;
-core_flags[55]=1;
-core_flags[56]=1;
-core_flags[57]=1;
-core_flags[58]=1;
-core_flags[59]=1;
-core_flags[60]=1;
-core_flags[61]=1;
-core_flags[62]=0;
-core_flags[63]=0;
-core_flags[64]=0;
-core_flags[65]=1;
-core_flags[66]=1;
-core_flags[67]=1;
-core_flags[68]=0;
-core_flags[69]=1;
-core_flags[70]=1;
-core_flags[71]=1;
-core_flags[72]=1;
-core_flags[73]=1;
-core_flags[74]=1;
-core_flags[75]=1;
-core_flags[76]=1;
-core_flags[77]=1;
-core_flags[78]=0;
-core_flags[79]=1;
-core_flags[80]=1;
-core_flags[81]=1;
-core_flags[82]=1;
-core_flags[83]=1;
+core_stream_low[0]=1;
+core_stream_low[1]=0;
+core_stream_low[2]=1;
+core_stream_low[3]=5;
+core_stream_low[4]=100;
+core_stream_low[5]=0;
+core_stream_low[6]=50;
+core_stream_low[7]=0;
+core_stream_low[8]=56;
+core_stream_low[9]=0;
+core_stream_low[10]=-17;
+core_stream_low[11]=14;
+core_stream_low[12]=14;
+core_stream_low[13]=200;
+core_stream_low[14]=0;
+core_stream_low[15]=5;
+core_stream_low[16]=78;
+core_stream_low[17]=-30;
+core_stream_low[18]=50;
+core_stream_low[19]=55;
+core_stream_low[20]=12;
+core_stream_low[21]=50;
+core_stream_low[22]=3.6000000000000001;
+core_stream_low[23]=65;
+core_stream_low[24]=1.3999999999999999;
+core_stream_low[25]=0;
+core_stream_low[26]=76;
+core_stream_low[27]=42;
+core_stream_low[28]=66;
+core_stream_low[29]=74;
+core_stream_low[30]=12;
+core_stream_low[31]=65;
+core_stream_low[32]=4;
+core_stream_low[33]=6;
+core_stream_low[34]=3.5;
+core_stream_low[35]=0;
+core_stream_low[36]=84;
+core_stream_low[37]=50;
+core_stream_low[38]=0;
+core_stream_low[39]=16;
+core_stream_low[40]=4;
+core_stream_low[41]=2.2999999999999998;
+core_stream_low[42]=3.2000000000000002;
+core_stream_low[43]=50;
+core_stream_low[44]=2;
+core_stream_low[45]=100;
+core_stream_low[46]=0;
+core_stream_low[47]=-0.80000000000000004;
+core_stream_low[48]=46;
+core_stream_low[49]=20;
+core_stream_low[50]=0.72999999999999998;
+core_stream_low[51]=2;
+core_stream_low[52]=0;
+core_stream_low[53]=100;
+core_stream_low[54]=3;
+core_stream_low[55]=0;
+core_stream_low[56]=1;
+core_stream_low[57]=92;
+core_stream_low[58]=200;
+core_stream_low[59]=50;
+core_stream_low[60]=0;
+core_stream_low[61]=2;
+core_stream_low[62]=44;
+core_stream_low[63]=38;
+core_stream_low[64]=100;
+core_stream_low[65]=0;
+core_stream_low[66]=-0.80000000000000004;
+core_stream_low[67]=100;
+core_stream_low[68]=6;
+core_stream_low[69]=2;
+core_stream_low[70]=2;
+core_stream_low[71]=30;
+core_stream_low[72]=8;
+core_stream_low[73]=-20;
+core_stream_low[74]=-16;
+core_stream_low[75]=0.96999999999999997;
+core_stream_low[76]=0;
+core_stream_low[77]=0;
+core_stream_low[78]=0;
+core_stream_low[79]=2;
+core_stream_low[80]=0;
+core_stream_low[81]=0;
+core_stream_low[82]=1;
+core_stream_low[83]=0;
+core_stream_low[84]=0;
+core_stream_mature=7000128;
+core_stream_mature[0]=2;
+core_stream_mature[1]=0;
+core_stream_mature[2]=1;
+core_stream_mature[3]=4;
+core_stream_mature[4]=100;
+core_stream_mature[5]=1;
+core_stream_mature[6]=50;
+core_stream_mature[7]=0;
+core_stream_mature[8]=20;
+core_stream_mature[9]=0.20000000000000001;
+core_stream_mature[10]=-14;
+core_stream_mature[11]=18;
+core_stream_mature[12]=18;
+core_stream_mature[13]=200;
+core_stream_mature[14]=0;
+core_stream_mature[15]=6.0999999999999996;
+core_stream_mature[16]=78;
+core_stream_mature[17]=-35;
+core_stream_mature[18]=50;
+core_stream_mature[19]=55;
+core_stream_mature[20]=14;
+core_stream_mature[21]=60;
+core_stream_mature[22]=3.6000000000000001;
+core_stream_mature[23]=65;
+core_stream_mature[24]=1.3999999999999999;
+core_stream_mature[25]=1;
+core_stream_mature[26]=76;
+core_stream_mature[27]=42;
+core_stream_mature[28]=50;
+core_stream_mature[29]=74;
+core_stream_mature[30]=12;
+core_stream_mature[31]=40;
+core_stream_mature[32]=4;
+core_stream_mature[33]=6;
+core_stream_mature[34]=3.2000000000000002;
+core_stream_mature[35]=0;
+core_stream_mature[36]=84;
+core_stream_mature[37]=50;
+core_stream_mature[38]=60;
+core_stream_mature[39]=24;
+core_stream_mature[40]=4;
+core_stream_mature[41]=2;
+core_stream_mature[42]=2;
+core_stream_mature[43]=51;
+core_stream_mature[44]=3;
+core_stream_mature[45]=100;
+core_stream_mature[46]=0;
+core_stream_mature[47]=4.2000000000000002;
+core_stream_mature[48]=18;
+core_stream_mature[49]=68;
+core_stream_mature[50]=0.72999999999999998;
+core_stream_mature[51]=2;
+core_stream_mature[52]=-2.6000000000000001;
+core_stream_mature[53]=150;
+core_stream_mature[54]=3;
+core_stream_mature[55]=0;
+core_stream_mature[56]=1;
+core_stream_mature[57]=92;
+core_stream_mature[58]=200;
+core_stream_mature[59]=50;
+core_stream_mature[60]=0;
+core_stream_mature[61]=0;
+core_stream_mature[62]=46;
+core_stream_mature[63]=26;
+core_stream_mature[64]=100;
+core_stream_mature[65]=0;
+core_stream_mature[66]=-1.3999999999999999;
+core_stream_mature[67]=100;
+core_stream_mature[68]=6;
+core_stream_mature[69]=2;
+core_stream_mature[70]=2;
+core_stream_mature[71]=30;
+core_stream_mature[72]=8;
+core_stream_mature[73]=-20;
+core_stream_mature[74]=-16;
+core_stream_mature[75]=0.96999999999999997;
+core_stream_mature[76]=0;
+core_stream_mature[77]=0;
+core_stream_mature[78]=0;
+core_stream_mature[79]=2;
+core_stream_mature[80]=0;
+core_stream_mature[81]=0;
+core_stream_mature[82]=1;
+core_stream_mature[83]=0;
+core_stream_mature[84]=0;
+core_stream_high=7000256;
+core_stream_high[0]=2;
+core_stream_high[1]=0;
+core_stream_high[2]=2;
+core_stream_high[3]=1;
+core_stream_high[4]=150;
+core_stream_high[5]=1;
+core_stream_high[6]=50;
+core_stream_high[7]=1;
+core_stream_high[8]=50;
+core_stream_high[9]=0.20000000000000001;
+core_stream_high[10]=-10;
+core_stream_high[11]=18;
+core_stream_high[12]=24;
+core_stream_high[13]=200;
+core_stream_high[14]=1;
+core_stream_high[15]=6.0999999999999996;
+core_stream_high[16]=78;
+core_stream_high[17]=-30.02;
+core_stream_high[18]=120;
+core_stream_high[19]=0;
+core_stream_high[20]=5;
+core_stream_high[21]=50;
+core_stream_high[22]=3;
+core_stream_high[23]=65;
+core_stream_high[24]=1.3999999999999999;
+core_stream_high[25]=1;
+core_stream_high[26]=50;
+core_stream_high[27]=42;
+core_stream_high[28]=0;
+core_stream_high[29]=74;
+core_stream_high[30]=32;
+core_stream_high[31]=39;
+core_stream_high[32]=4;
+core_stream_high[33]=0.40000000000000002;
+core_stream_high[34]=-7.2000000000000002;
+core_stream_high[35]=20;
+core_stream_high[36]=100;
+core_stream_high[37]=100;
+core_stream_high[38]=60;
+core_stream_high[39]=0;
+core_stream_high[40]=0;
+core_stream_high[41]=0.95999999999999996;
+core_stream_high[42]=3.1200000000000001;
+core_stream_high[43]=100;
+core_stream_high[44]=3;
+core_stream_high[45]=150;
+core_stream_high[46]=1;
+core_stream_high[47]=-6;
+core_stream_high[48]=0;
+core_stream_high[49]=80;
+core_stream_high[50]=1.5;
+core_stream_high[51]=0;
+core_stream_high[52]=12;
+core_stream_high[53]=150;
+core_stream_high[54]=3;
+core_stream_high[55]=0;
+core_stream_high[56]=1;
+core_stream_high[57]=92;
+core_stream_high[58]=200;
+core_stream_high[59]=50;
+core_stream_high[60]=0;
+core_stream_high[61]=0;
+core_stream_high[62]=0;
+core_stream_high[63]=14;
+core_stream_high[64]=100;
+core_stream_high[65]=0;
+core_stream_high[66]=-3.6200000000000001;
+core_stream_high[67]=100;
+core_stream_high[68]=6;
+core_stream_high[69]=4;
+core_stream_high[70]=5;
+core_stream_high[71]=64;
+core_stream_high[72]=2;
+core_stream_high[73]=-30;
+core_stream_high[74]=-16.199999999999999;
+core_stream_high[75]=0.80000000000000004;
+core_stream_high[76]=0;
+core_stream_high[77]=0;
+core_stream_high[78]=0;
+core_stream_high[79]=2;
+core_stream_high[80]=0;
+core_stream_high[81]=0;
+core_stream_high[82]=1;
+core_stream_high[83]=0;
+core_stream_high[84]=0;
+core_podcast_low=7000384;
+core_podcast_low[0]=0;
+core_podcast_low[1]=0;
+core_podcast_low[2]=0;
+core_podcast_low[3]=0;
+core_podcast_low[4]=100;
+core_podcast_low[5]=1;
+core_podcast_low[6]=50;
+core_podcast_low[7]=0;
+core_podcast_low[8]=10;
+core_podcast_low[9]=0.20000000000000001;
+core_podcast_low[10]=-14;
+core_podcast_low[11]=14;
+core_podcast_low[12]=14;
+core_podcast_low[13]=200;
+core_podcast_low[14]=0;
+core_podcast_low[15]=1.3599999999999999;
+core_podcast_low[16]=78;
+core_podcast_low[17]=-30;
+core_podcast_low[18]=15;
+core_podcast_low[19]=100;
+core_podcast_low[20]=0;
+core_podcast_low[21]=10;
+core_podcast_low[22]=0;
+core_podcast_low[23]=65;
+core_podcast_low[24]=1.3999999999999999;
+core_podcast_low[25]=1;
+core_podcast_low[26]=76;
+core_podcast_low[27]=42;
+core_podcast_low[28]=0;
+core_podcast_low[29]=74;
+core_podcast_low[30]=12;
+core_podcast_low[31]=39.5;
+core_podcast_low[32]=10;
+core_podcast_low[33]=6;
+core_podcast_low[34]=3.2000000000000002;
+core_podcast_low[35]=0;
+core_podcast_low[36]=84;
+core_podcast_low[37]=50;
+core_podcast_low[38]=60;
+core_podcast_low[39]=10;
+core_podcast_low[40]=5.8000000000000052;
+core_podcast_low[41]=1.3399999999999996;
+core_podcast_low[42]=1.5;
+core_podcast_low[43]=25;
+core_podcast_low[44]=2;
+core_podcast_low[45]=100;
+core_podcast_low[46]=0;
+core_podcast_low[47]=0.96000000000000119;
+core_podcast_low[48]=0;
+core_podcast_low[49]=20;
+core_podcast_low[50]=0.17999999999999999;
+core_podcast_low[51]=0;
+core_podcast_low[52]=-1.6400000000000001;
+core_podcast_low[53]=100;
+core_podcast_low[54]=3;
+core_podcast_low[55]=0;
+core_podcast_low[56]=1;
+core_podcast_low[57]=92;
+core_podcast_low[58]=200;
+core_podcast_low[59]=50;
+core_podcast_low[60]=0;
+core_podcast_low[61]=2;
+core_podcast_low[62]=46;
+core_podcast_low[63]=100;
+core_podcast_low[64]=100;
+core_podcast_low[65]=0;
+core_podcast_low[66]=-0.049999999999999961;
+core_podcast_low[67]=100;
+core_podcast_low[68]=6;
+core_podcast_low[69]=2;
+core_podcast_low[70]=2;
+core_podcast_low[71]=30;
+core_podcast_low[72]=8;
+core_podcast_low[73]=-20;
+core_podcast_low[74]=-16;
+core_podcast_low[75]=0.96999999999999997;
+core_podcast_low[76]=0;
+core_podcast_low[77]=0;
+core_podcast_low[78]=0;
+core_podcast_low[79]=2;
+core_podcast_low[80]=0;
+core_podcast_low[81]=0;
+core_podcast_low[82]=1;
+core_podcast_low[83]=0;
+core_podcast_low[84]=0;
+core_podcast_middle=7000512;
+core_podcast_middle[0]=0;
+core_podcast_middle[1]=0;
+core_podcast_middle[2]=1;
+core_podcast_middle[3]=0;
+core_podcast_middle[4]=100;
+core_podcast_middle[5]=1;
+core_podcast_middle[6]=50;
+core_podcast_middle[7]=0;
+core_podcast_middle[8]=50;
+core_podcast_middle[9]=0.20000000000000001;
+core_podcast_middle[10]=-14;
+core_podcast_middle[11]=14;
+core_podcast_middle[12]=14;
+core_podcast_middle[13]=200;
+core_podcast_middle[14]=0;
+core_podcast_middle[15]=6.0999999999999996;
+core_podcast_middle[16]=78;
+core_podcast_middle[17]=-30;
+core_podcast_middle[18]=50;
+core_podcast_middle[19]=55;
+core_podcast_middle[20]=14;
+core_podcast_middle[21]=30;
+core_podcast_middle[22]=3.6000000000000001;
+core_podcast_middle[23]=65;
+core_podcast_middle[24]=1.3999999999999999;
+core_podcast_middle[25]=1;
+core_podcast_middle[26]=76;
+core_podcast_middle[27]=42;
+core_podcast_middle[28]=0;
+core_podcast_middle[29]=74;
+core_podcast_middle[30]=12;
+core_podcast_middle[31]=39.5;
+core_podcast_middle[32]=10;
+core_podcast_middle[33]=6;
+core_podcast_middle[34]=3.2000000000000002;
+core_podcast_middle[35]=0;
+core_podcast_middle[36]=84;
+core_podcast_middle[37]=50;
+core_podcast_middle[38]=60;
+core_podcast_middle[39]=10;
+core_podcast_middle[40]=5.8000000000000052;
+core_podcast_middle[41]=1.3399999999999996;
+core_podcast_middle[42]=1.5;
+core_podcast_middle[43]=25;
+core_podcast_middle[44]=2;
+core_podcast_middle[45]=100;
+core_podcast_middle[46]=0;
+core_podcast_middle[47]=0.96000000000000119;
+core_podcast_middle[48]=0;
+core_podcast_middle[49]=20;
+core_podcast_middle[50]=0.72999999999999998;
+core_podcast_middle[51]=0;
+core_podcast_middle[52]=-1.6400000000000001;
+core_podcast_middle[53]=100;
+core_podcast_middle[54]=3;
+core_podcast_middle[55]=0;
+core_podcast_middle[56]=1;
+core_podcast_middle[57]=92;
+core_podcast_middle[58]=200;
+core_podcast_middle[59]=50;
+core_podcast_middle[60]=0;
+core_podcast_middle[61]=2;
+core_podcast_middle[62]=46;
+core_podcast_middle[63]=100;
+core_podcast_middle[64]=100;
+core_podcast_middle[65]=0;
+core_podcast_middle[66]=-0.049999999999999961;
+core_podcast_middle[67]=100;
+core_podcast_middle[68]=6;
+core_podcast_middle[69]=2;
+core_podcast_middle[70]=2;
+core_podcast_middle[71]=30;
+core_podcast_middle[72]=8;
+core_podcast_middle[73]=-20;
+core_podcast_middle[74]=-16;
+core_podcast_middle[75]=0.96999999999999997;
+core_podcast_middle[76]=0;
+core_podcast_middle[77]=0;
+core_podcast_middle[78]=0;
+core_podcast_middle[79]=2;
+core_podcast_middle[80]=0;
+core_podcast_middle[81]=0;
+core_podcast_middle[82]=1;
+core_podcast_middle[83]=0;
+core_podcast_middle[84]=0;
+core_podcast_high=7000640;
+core_podcast_high[0]=0;
+core_podcast_high[1]=0;
+core_podcast_high[2]=1;
+core_podcast_high[3]=0;
+core_podcast_high[4]=100;
+core_podcast_high[5]=1;
+core_podcast_high[6]=50;
+core_podcast_high[7]=0;
+core_podcast_high[8]=50;
+core_podcast_high[9]=0.20000000000000001;
+core_podcast_high[10]=-14;
+core_podcast_high[11]=14;
+core_podcast_high[12]=14;
+core_podcast_high[13]=200;
+core_podcast_high[14]=0;
+core_podcast_high[15]=6.0999999999999996;
+core_podcast_high[16]=100;
+core_podcast_high[17]=-30;
+core_podcast_high[18]=10;
+core_podcast_high[19]=55;
+core_podcast_high[20]=0;
+core_podcast_high[21]=30;
+core_podcast_high[22]=3.6000000000000001;
+core_podcast_high[23]=65;
+core_podcast_high[24]=1.3999999999999999;
+core_podcast_high[25]=1;
+core_podcast_high[26]=76;
+core_podcast_high[27]=42;
+core_podcast_high[28]=0;
+core_podcast_high[29]=74;
+core_podcast_high[30]=12;
+core_podcast_high[31]=39.5;
+core_podcast_high[32]=10;
+core_podcast_high[33]=6;
+core_podcast_high[34]=3.2000000000000002;
+core_podcast_high[35]=0;
+core_podcast_high[36]=100;
+core_podcast_high[37]=50;
+core_podcast_high[38]=60;
+core_podcast_high[39]=10;
+core_podcast_high[40]=5.8000000000000052;
+core_podcast_high[41]=2.54;
+core_podcast_high[42]=3.0480000000000005;
+core_podcast_high[43]=25;
+core_podcast_high[44]=4;
+core_podcast_high[45]=150;
+core_podcast_high[46]=0;
+core_podcast_high[47]=0.96000000000000119;
+core_podcast_high[48]=0;
+core_podcast_high[49]=20;
+core_podcast_high[50]=0.72999999999999998;
+core_podcast_high[51]=0;
+core_podcast_high[52]=2.6319999999999997;
+core_podcast_high[53]=100;
+core_podcast_high[54]=3;
+core_podcast_high[55]=0;
+core_podcast_high[56]=1;
+core_podcast_high[57]=92;
+core_podcast_high[58]=200;
+core_podcast_high[59]=50;
+core_podcast_high[60]=0;
+core_podcast_high[61]=2;
+core_podcast_high[62]=46;
+core_podcast_high[63]=100;
+core_podcast_high[64]=100;
+core_podcast_high[65]=0;
+core_podcast_high[66]=-0.07999999999999996;
+core_podcast_high[67]=100;
+core_podcast_high[68]=6;
+core_podcast_high[69]=2;
+core_podcast_high[70]=2;
+core_podcast_high[71]=30;
+core_podcast_high[72]=8;
+core_podcast_high[73]=-20;
+core_podcast_high[74]=-16;
+core_podcast_high[75]=0.96999999999999997;
+core_podcast_high[76]=0;
+core_podcast_high[77]=1;
+core_podcast_high[78]=0;
+core_podcast_high[79]=2;
+core_podcast_high[80]=0;
+core_podcast_high[81]=0;
+core_podcast_high[82]=1;
+core_podcast_high[83]=0;
+core_podcast_high[84]=0;
+core_smooth_low=7000768;
+core_smooth_low[0]=3;
+core_smooth_low[1]=0;
+core_smooth_low[2]=2;
+core_smooth_low[3]=0;
+core_smooth_low[4]=100;
+core_smooth_low[5]=0;
+core_smooth_low[6]=50;
+core_smooth_low[7]=0;
+core_smooth_low[8]=0;
+core_smooth_low[9]=0;
+core_smooth_low[10]=-17;
+core_smooth_low[11]=9;
+core_smooth_low[12]=14;
+core_smooth_low[13]=200;
+core_smooth_low[14]=0;
+core_smooth_low[15]=6.5;
+core_smooth_low[16]=0;
+core_smooth_low[17]=-70;
+core_smooth_low[18]=50;
+core_smooth_low[19]=0;
+core_smooth_low[20]=0;
+core_smooth_low[21]=0;
+core_smooth_low[22]=0;
+core_smooth_low[23]=65;
+core_smooth_low[24]=1.3999999999999999;
+core_smooth_low[25]=0;
+core_smooth_low[26]=0;
+core_smooth_low[27]=0;
+core_smooth_low[28]=0;
+core_smooth_low[29]=0;
+core_smooth_low[30]=0;
+core_smooth_low[31]=0;
+core_smooth_low[32]=25;
+core_smooth_low[33]=0;
+core_smooth_low[34]=-0.40000000000000002;
+core_smooth_low[35]=0;
+core_smooth_low[36]=10;
+core_smooth_low[37]=50;
+core_smooth_low[38]=0;
+core_smooth_low[39]=20;
+core_smooth_low[40]=6;
+core_smooth_low[41]=0;
+core_smooth_low[42]=0;
+core_smooth_low[43]=0;
+core_smooth_low[44]=2;
+core_smooth_low[45]=100;
+core_smooth_low[46]=0;
+core_smooth_low[47]=0;
+core_smooth_low[48]=0;
+core_smooth_low[49]=32;
+core_smooth_low[50]=1.5;
+core_smooth_low[51]=12;
+core_smooth_low[52]=-1.6000000000000001;
+core_smooth_low[53]=100;
+core_smooth_low[54]=3;
+core_smooth_low[55]=0;
+core_smooth_low[56]=1;
+core_smooth_low[57]=92;
+core_smooth_low[58]=200;
+core_smooth_low[59]=50;
+core_smooth_low[60]=0;
+core_smooth_low[61]=0;
+core_smooth_low[62]=100;
+core_smooth_low[63]=60;
+core_smooth_low[64]=100;
+core_smooth_low[65]=0;
+core_smooth_low[66]=-0.55999999999999983;
+core_smooth_low[67]=100;
+core_smooth_low[68]=6;
+core_smooth_low[69]=2;
+core_smooth_low[70]=2;
+core_smooth_low[71]=30;
+core_smooth_low[72]=8;
+core_smooth_low[73]=-20;
+core_smooth_low[74]=-16;
+core_smooth_low[75]=0.96999999999999997;
+core_smooth_low[76]=0;
+core_smooth_low[77]=0;
+core_smooth_low[78]=0;
+core_smooth_low[79]=2;
+core_smooth_low[80]=0;
+core_smooth_low[81]=0;
+core_smooth_low[82]=1;
+core_smooth_low[83]=0;
+core_smooth_low[84]=0;
+core_smooth_middle=7000896;
+core_smooth_middle[0]=4;
+core_smooth_middle[1]=0;
+core_smooth_middle[2]=2;
+core_smooth_middle[3]=2;
+core_smooth_middle[4]=100;
+core_smooth_middle[5]=0;
+core_smooth_middle[6]=50;
+core_smooth_middle[7]=0;
+core_smooth_middle[8]=0;
+core_smooth_middle[9]=0;
+core_smooth_middle[10]=-17;
+core_smooth_middle[11]=9;
+core_smooth_middle[12]=14;
+core_smooth_middle[13]=200;
+core_smooth_middle[14]=0;
+core_smooth_middle[15]=6.2000000000000002;
+core_smooth_middle[16]=35;
+core_smooth_middle[17]=-70;
+core_smooth_middle[18]=50;
+core_smooth_middle[19]=0;
+core_smooth_middle[20]=0;
+core_smooth_middle[21]=0;
+core_smooth_middle[22]=0;
+core_smooth_middle[23]=65;
+core_smooth_middle[24]=1.3999999999999999;
+core_smooth_middle[25]=0;
+core_smooth_middle[26]=0;
+core_smooth_middle[27]=8;
+core_smooth_middle[28]=35;
+core_smooth_middle[29]=55;
+core_smooth_middle[30]=0;
+core_smooth_middle[31]=0;
+core_smooth_middle[32]=8;
+core_smooth_middle[33]=0;
+core_smooth_middle[34]=2;
+core_smooth_middle[35]=0;
+core_smooth_middle[36]=48;
+core_smooth_middle[37]=14;
+core_smooth_middle[38]=100;
+core_smooth_middle[39]=14;
+core_smooth_middle[40]=10;
+core_smooth_middle[41]=0;
+core_smooth_middle[42]=0;
+core_smooth_middle[43]=0;
+core_smooth_middle[44]=2;
+core_smooth_middle[45]=100;
+core_smooth_middle[46]=0;
+core_smooth_middle[47]=0;
+core_smooth_middle[48]=60;
+core_smooth_middle[49]=92;
+core_smooth_middle[50]=1.5;
+core_smooth_middle[51]=34;
+core_smooth_middle[52]=-0.40000000000000002;
+core_smooth_middle[53]=100;
+core_smooth_middle[54]=3;
+core_smooth_middle[55]=0;
+core_smooth_middle[56]=1;
+core_smooth_middle[57]=92;
+core_smooth_middle[58]=200;
+core_smooth_middle[59]=50;
+core_smooth_middle[60]=0;
+core_smooth_middle[61]=0;
+core_smooth_middle[62]=42;
+core_smooth_middle[63]=42;
+core_smooth_middle[64]=100;
+core_smooth_middle[65]=0;
+core_smooth_middle[66]=-0.039999999999999869;
+core_smooth_middle[67]=100;
+core_smooth_middle[68]=6;
+core_smooth_middle[69]=2;
+core_smooth_middle[70]=2;
+core_smooth_middle[71]=30;
+core_smooth_middle[72]=8;
+core_smooth_middle[73]=-20;
+core_smooth_middle[74]=-16;
+core_smooth_middle[75]=0.96999999999999997;
+core_smooth_middle[76]=0;
+core_smooth_middle[77]=0;
+core_smooth_middle[78]=0;
+core_smooth_middle[79]=2;
+core_smooth_middle[80]=0;
+core_smooth_middle[81]=0;
+core_smooth_middle[82]=1;
+core_smooth_middle[83]=0;
+core_smooth_middle[84]=0;
+core_smooth_high=7001024;
+core_smooth_high[0]=4;
+core_smooth_high[1]=0;
+core_smooth_high[2]=2;
+core_smooth_high[3]=2;
+core_smooth_high[4]=100;
+core_smooth_high[5]=0;
+core_smooth_high[6]=50;
+core_smooth_high[7]=0;
+core_smooth_high[8]=0;
+core_smooth_high[9]=0;
+core_smooth_high[10]=-17;
+core_smooth_high[11]=9;
+core_smooth_high[12]=14;
+core_smooth_high[13]=200;
+core_smooth_high[14]=0;
+core_smooth_high[15]=6.2000000000000002;
+core_smooth_high[16]=35;
+core_smooth_high[17]=-70;
+core_smooth_high[18]=50;
+core_smooth_high[19]=0;
+core_smooth_high[20]=0;
+core_smooth_high[21]=0;
+core_smooth_high[22]=0;
+core_smooth_high[23]=65;
+core_smooth_high[24]=1.3999999999999999;
+core_smooth_high[25]=0;
+core_smooth_high[26]=0;
+core_smooth_high[27]=8;
+core_smooth_high[28]=35;
+core_smooth_high[29]=55;
+core_smooth_high[30]=0;
+core_smooth_high[31]=0;
+core_smooth_high[32]=8;
+core_smooth_high[33]=0;
+core_smooth_high[34]=2;
+core_smooth_high[35]=0;
+core_smooth_high[36]=48;
+core_smooth_high[37]=14;
+core_smooth_high[38]=100;
+core_smooth_high[39]=14;
+core_smooth_high[40]=10;
+core_smooth_high[41]=0;
+core_smooth_high[42]=0;
+core_smooth_high[43]=0;
+core_smooth_high[44]=2;
+core_smooth_high[45]=100;
+core_smooth_high[46]=0;
+core_smooth_high[47]=0;
+core_smooth_high[48]=60;
+core_smooth_high[49]=92;
+core_smooth_high[50]=1.5;
+core_smooth_high[51]=34;
+core_smooth_high[52]=-0.40000000000000002;
+core_smooth_high[53]=100;
+core_smooth_high[54]=3;
+core_smooth_high[55]=0;
+core_smooth_high[56]=1;
+core_smooth_high[57]=92;
+core_smooth_high[58]=200;
+core_smooth_high[59]=50;
+core_smooth_high[60]=0;
+core_smooth_high[61]=0;
+core_smooth_high[62]=42;
+core_smooth_high[63]=42;
+core_smooth_high[64]=100;
+core_smooth_high[65]=0;
+core_smooth_high[66]=-0.039999999999999869;
+core_smooth_high[67]=100;
+core_smooth_high[68]=6;
+core_smooth_high[69]=2.02;
+core_smooth_high[70]=5;
+core_smooth_high[71]=30;
+core_smooth_high[72]=2.3999999999999999;
+core_smooth_high[73]=-6;
+core_smooth_high[74]=-12;
+core_smooth_high[75]=0.999;
+core_smooth_high[76]=-0.10000000000000001;
+core_smooth_high[77]=0;
+core_smooth_high[78]=0;
+core_smooth_high[79]=2;
+core_smooth_high[80]=0;
+core_smooth_high[81]=0;
+core_smooth_high[82]=1;
+core_smooth_high[83]=0;
+core_smooth_high[84]=0;
+core_flags=7001152;core_values=7001280;core_clean=7001408;core_push=7001536;
+core_flags[0]=1;core_clean[0]=0;core_push[0]=0;
+core_flags[1]=0;core_clean[1]=0;core_push[1]=0;
+core_flags[2]=1;core_clean[2]=0;core_push[2]=0;
+core_flags[3]=1;core_clean[3]=0;core_push[3]=0;
+core_flags[4]=1;core_clean[4]=0;core_push[4]=0;
+core_flags[5]=1;core_clean[5]=0;core_push[5]=0;
+core_flags[6]=1;core_clean[6]=0;core_push[6]=0;
+core_flags[7]=1;core_clean[7]=0;core_push[7]=0;
+core_flags[8]=0;core_clean[8]=0;core_push[8]=0;
+core_flags[9]=0;core_clean[9]=0;core_push[9]=0;
+core_flags[10]=1;core_clean[10]=0;core_push[10]=0;
+core_flags[11]=1;core_clean[11]=0;core_push[11]=0;
+core_flags[12]=1;core_clean[12]=0;core_push[12]=0;
+core_flags[13]=1;core_clean[13]=0;core_push[13]=0;
+core_flags[14]=1;core_clean[14]=0;core_push[14]=0;
+core_flags[15]=0;core_clean[15]=0;core_push[15]=0;
+core_flags[16]=0;core_clean[16]=0;core_push[16]=0;
+core_flags[17]=0;core_clean[17]=0;core_push[17]=0;
+core_flags[18]=0;core_clean[18]=0;core_push[18]=0;
+core_flags[19]=0;core_clean[19]=0;core_push[19]=0;
+core_flags[20]=0;core_clean[20]=0;core_push[20]=0;
+core_flags[21]=0;core_clean[21]=1;core_push[21]=0;
+core_flags[22]=0;core_clean[22]=1;core_push[22]=0;
+core_flags[23]=1;core_clean[23]=1;core_push[23]=0;
+core_flags[24]=1;core_clean[24]=1;core_push[24]=0;
+core_flags[25]=1;core_clean[25]=1;core_push[25]=0;
+core_flags[26]=0;core_clean[26]=1;core_push[26]=0;
+core_flags[27]=0;core_clean[27]=1;core_push[27]=0;
+core_flags[28]=0;core_clean[28]=1;core_push[28]=0;
+core_flags[29]=0;core_clean[29]=1;core_push[29]=0;
+core_flags[30]=0;core_clean[30]=1;core_push[30]=0;
+core_flags[31]=0;core_clean[31]=1;core_push[31]=0;
+core_flags[32]=0;core_clean[32]=1;core_push[32]=0;
+core_flags[33]=0;core_clean[33]=1;core_push[33]=0;
+core_flags[34]=0;core_clean[34]=0;core_push[34]=1;
+core_flags[35]=0;core_clean[35]=1;core_push[35]=0;
+core_flags[36]=0;core_clean[36]=1;core_push[36]=0;
+core_flags[37]=0;core_clean[37]=1;core_push[37]=0;
+core_flags[38]=0;core_clean[38]=0;core_push[38]=0;
+core_flags[39]=0;core_clean[39]=0;core_push[39]=0;
+core_flags[40]=0;core_clean[40]=1;core_push[40]=0;
+core_flags[41]=0;core_clean[41]=1;core_push[41]=0;
+core_flags[42]=0;core_clean[42]=1;core_push[42]=0;
+core_flags[43]=0;core_clean[43]=1;core_push[43]=0;
+core_flags[44]=1;core_clean[44]=1;core_push[44]=0;
+core_flags[45]=1;core_clean[45]=1;core_push[45]=0;
+core_flags[46]=1;core_clean[46]=1;core_push[46]=0;
+core_flags[47]=0;core_clean[47]=1;core_push[47]=0;
+core_flags[48]=0;core_clean[48]=1;core_push[48]=0;
+core_flags[49]=0;core_clean[49]=1;core_push[49]=0;
+core_flags[50]=1;core_clean[50]=0;core_push[50]=0;
+core_flags[51]=0;core_clean[51]=1;core_push[51]=0;
+core_flags[52]=0;core_clean[52]=0;core_push[52]=1;
+core_flags[53]=0;core_clean[53]=1;core_push[53]=0;
+core_flags[54]=1;core_clean[54]=0;core_push[54]=0;
+core_flags[55]=1;core_clean[55]=0;core_push[55]=0;
+core_flags[56]=1;core_clean[56]=0;core_push[56]=0;
+core_flags[57]=1;core_clean[57]=0;core_push[57]=0;
+core_flags[58]=1;core_clean[58]=0;core_push[58]=0;
+core_flags[59]=1;core_clean[59]=0;core_push[59]=0;
+core_flags[60]=1;core_clean[60]=0;core_push[60]=0;
+core_flags[61]=1;core_clean[61]=0;core_push[61]=1;
+core_flags[62]=0;core_clean[62]=0;core_push[62]=1;
+core_flags[63]=0;core_clean[63]=0;core_push[63]=1;
+core_flags[64]=0;core_clean[64]=0;core_push[64]=1;
+core_flags[65]=1;core_clean[65]=0;core_push[65]=0;
+core_flags[66]=0;core_clean[66]=0;core_push[66]=1;
+core_flags[67]=1;core_clean[67]=0;core_push[67]=1;
+core_flags[68]=1;core_clean[68]=0;core_push[68]=1;
+core_flags[69]=1;core_clean[69]=0;core_push[69]=1;
+core_flags[70]=1;core_clean[70]=0;core_push[70]=1;
+core_flags[71]=1;core_clean[71]=0;core_push[71]=1;
+core_flags[72]=1;core_clean[72]=0;core_push[72]=1;
+core_flags[73]=1;core_clean[73]=0;core_push[73]=1;
+core_flags[74]=1;core_clean[74]=0;core_push[74]=1;
+core_flags[75]=1;core_clean[75]=0;core_push[75]=1;
+core_flags[76]=0;core_clean[76]=0;core_push[76]=1;
+core_flags[77]=1;core_clean[77]=0;core_push[77]=0;
+core_flags[78]=1;core_clean[78]=0;core_push[78]=0;
+core_flags[79]=1;core_clean[79]=0;core_push[79]=0;
+core_flags[80]=1;core_clean[80]=0;core_push[80]=0;
+core_flags[81]=1;core_clean[81]=0;core_push[81]=0;
+core_flags[82]=1;core_clean[82]=0;core_push[82]=0;
+core_flags[83]=0;core_flags[84]=0;
 
 core_last_mode = -1;
 core_initial_apply = 1;
@@ -2748,15 +2848,11 @@ hybrid_burden=hybrid_raw_r+hybrid_buf_len;
 hybrid_eventgate=hybrid_burden+hybrid_buf_len;
 hybrid_candidate_l=hybrid_eventgate+hybrid_buf_len;
 hybrid_candidate_r=hybrid_candidate_l+hybrid_buf_len;
-hybrid_shaved_l=hybrid_candidate_r+hybrid_buf_len;
-hybrid_shaved_r=hybrid_shaved_l+hybrid_buf_len;
-hybrid_required=hybrid_shaved_r+hybrid_buf_len;
-hybrid_worklim=hybrid_required+hybrid_buf_len;
-hybrid_makeup=hybrid_worklim+hybrid_buf_len;
+hybrid_makeup=hybrid_candidate_r+hybrid_buf_len;
 hybrid_energy_len=max(8192,floor(srate_safe*0.040+0.5)+2);
 hybrid_refe=hybrid_makeup+hybrid_buf_len;
 hybrid_deltae=hybrid_refe+hybrid_energy_len;
-hybrid_required_active=hybrid_deltae+hybrid_energy_len;
+hybrid_end=hybrid_deltae+hybrid_energy_len;
 hybrid_write=0;
 hybrid_clock=0;
 hybrid_energy_write=0;
@@ -2780,10 +2876,10 @@ hybrid_onset2=-1000000000;
 hybrid_onset3=-1000000000;
 
 delivery_buf_len=2048;
-delivery_detector_taps=25;
-delivery_detector_phases=8;
-delivery_detector_delay_spl=12;
-delivery_base=hybrid_required_active+hybrid_buf_len+256;
+delivery_detector_taps=129;
+delivery_detector_phases=16;
+delivery_detector_delay_spl=64;
+delivery_base=hybrid_end+256;
 delivery_buf_l=delivery_base;
 delivery_buf_r=delivery_buf_l+delivery_buf_len;
 delivery_required=delivery_buf_r+delivery_buf_len;
@@ -2799,12 +2895,6 @@ delivery_sust_wrpos=0;
 delivery_sust_l=0; delivery_sust_r=0; delivery_sust_peak=0;
 delivery_sust_target=1; delivery_sust_smoothed=1;
 
-mode_comp_buf_len=16384;
-mode_comp_l=delivery_shape+delivery_buf_len+256;
-mode_comp_r=mode_comp_l+mode_comp_buf_len;
-mode_comp_wrpos=0;
-mode_comp_delay_spl=0;
-mode_latency_target_spl=0;
 delivery_p=0;
 loop(delivery_detector_phases,
   delivery_frac=delivery_p/delivery_detector_phases;
@@ -2829,6 +2919,11 @@ loop(delivery_detector_phases,
   delivery_p+=1;
 );
 
+cp_phase_l1=0;cp_p=0;loop(delivery_detector_phases,
+ cp_l1=0;cp_t=0;loop(delivery_detector_taps,cp_l1+=abs(delivery_coeff[cp_t*delivery_detector_phases+cp_p]);cp_t+=1;);
+ cp_phase_l1=max(cp_phase_l1,cp_l1);cp_p+=1;
+);
+
 function core_apply_controls()
 (
 core_mode = floor(clamp(core_mode,0,2)+0.5);
@@ -2843,10 +2938,9 @@ core_last_mode < 0 ? core_last_mode = core_mode : core_mode_changed ? (
   core_last_mode = core_mode;
 );
 
-a = auto_adapt_pct*0.01;
 core_compute_parameters(core_mode, auto_adapt_pct);
 cp_derived_changed=!cp_previous_valid;
-cp_parameter_index=0;loop(84,
+cp_parameter_index=0;loop(85,
  cp_parameter_index!==1 && core_values[cp_parameter_index]!==cp_previous_values[cp_parameter_index] ? cp_derived_changed=1;
  cp_previous_values[cp_parameter_index]=core_values[cp_parameter_index];cp_parameter_index+=1;
 );
@@ -2854,30 +2948,22 @@ cp_previous_valid=1;
 
 p002 = input_drive_db;
 input_section_mode = agc_section_mode = bass_section_mode = xt2_section_mode = stereo_section_mode = final_section_mode = 0;
-meter_reset = meter_view = meter_stage_name = 0;
-meter_selected_value = -120;
 output_trim_db = smooth_drive_rounder_pct = 0;
 stream_foundation_mix = 1;
 stream_hpf_mix = p006 ? 1 : 0;
-stream_hybrid_mix = stream_band6_own_detector_mix = 1;
 stream_agc_lift_target_db = final_backoff_mix = final_style_blend = 0;
-hybrid_sat_ceiling = c11*0.01;
+// Native c40: net early Stream headroom deficit, not ordinary protection gain.
+early_shaver_deficit = c40;
+early_shaver_crest_weight = smoothstep01(clamp(early_shaver_deficit/0.5,0,1));
+hybrid_sat_ceiling = c11*0.01*(1-0.75*smoothstep01(clamp(early_shaver_deficit/1.5,0,1)));
 hybrid_classifier_ms = min(c07, p003===0 ? 0 : p003===1 ? 1.5 : 4);
 
 preset_default_snubber_lookahead_ms = c03;
 preset_default_final_lookahead_ms = c25;
-input_section_mode = floor(clamp(input_section_mode, 0, 3) + 0.5);
-agc_section_mode = floor(clamp(agc_section_mode, 0, 3) + 0.5);
-bass_section_mode = floor(clamp(bass_section_mode, 0, 3) + 0.5);
-xt2_section_mode = floor(clamp(xt2_section_mode, 0, 3) + 0.5);
 p044 = clamp(p044, 0, 100);
 p041 = clamp(p041, 0, 10);
-stereo_section_mode = floor(clamp(stereo_section_mode, 0, 3) + 0.5);
 p054 = clamp(p054, 0, 150);
-final_section_mode = floor(clamp(final_section_mode, 0, 3) + 0.5);
 
-
-density_round_strength = 0;
 
 cp_derived_changed || core_initial_apply || core_state_reset ? (
  update_derived_params();cf_configure(effective_final_lookahead);se_prepare();
@@ -2904,7 +2990,6 @@ hybrid_period_max=max(hybrid_period_min+1,min(floor((hybrid_buf_len-1)/3),floor(
 update_mode_latency_policy();
 
 (core_initial_apply || core_state_reset) ? (
-  reset_meter_state();
   reset_dynamic_state();
   hybrid_limiter_active_count=0;
   hybrid_limiter_window_tracked=0;
@@ -2982,7 +3067,6 @@ adaptive_bass_foundation_guard_active !== adaptive_bass_foundation_guard_active_
   adaptive_width.mid_env = 0;
   adaptive_width.side_env = 0;
   adaptive_width.gain = 0;
-  meter_blk_width_added_max = 1;
 );
 
 fm_preemph_mode_last = p061;
@@ -3003,32 +3087,22 @@ core_apply_controls();
  input_drive_db !== core_applied_input_drive_db ||
  auto_adapt_pct !== core_applied_auto_adapt_pct) ? core_apply_controls();
 
-block_srate_safe = (srate >= 8000 && srate <= 768000) ? srate : 48000;
-block_srate_safe !== srate_safe ? (
+block_rate_supported = srate >= 8000 && srate <= 768000;
+block_srate_safe = block_rate_supported ? srate : 48000;
+(block_rate_supported !== rate_supported || block_srate_safe !== srate_safe) ? (
+  rate_supported = block_rate_supported;
   srate_safe = block_srate_safe;
+ tonal.up_prepare(7200000,1);final_planner.up_prepare(7300000,0);
   update_derived_params();
 cf_configure(effective_final_lookahead);
 se_prepare();
   reset_dynamic_state();
-  reset_meter_state();
 );
 
 update_mode_latency_policy();
 
 @sample
-preset_state_reset ? (
-  reset_dynamic_state();
-  preset_state_reset = 0;
-);
-
-meter_cpu_count += 1;
-meter_cpu_count >= 64 ? (
-  meter_heavy_tick = 1;
-  meter_cpu_count = 0;
-) : (
-  meter_heavy_tick = 0;
-);
-
+rate_supported ? (
 shape_rec_count += 1;
 shape_rec_count >= shape_rec_block_size ? (
   shape_rec_heavy_tick = 1;
@@ -3045,19 +3119,11 @@ adaptive_cpu_count >= 16 ? (
   adaptive_cpu_tick = 0;
 );
 
-diag_active = 0;
-diag_l = 0;
-diag_r = 0;
-
 spl0 = abs(spl0) < 1000000000000 ? spl0 : 0;
 spl1 = abs(spl1) < 1000000000000 ? spl1 : 0;
 input_section_in_l = spl0;
 input_section_in_r = spl1;
 
-input_section_mode === 3 ? (
-  l = input_section_in_l;
-  r = input_section_in_r;
-) : (
   l_in = input_section_in_l * input_gain;
   r_in = input_section_in_r * input_gain;
 
@@ -3075,19 +3141,6 @@ input_section_mode === 3 ? (
     cp_x=r;r=-cp_coeff[cp_i]*r+cp_xr[cp_i]+cp_coeff[cp_i]*cp_yr[cp_i];cp_xr[cp_i]=cp_x;cp_yr[cp_i]=r;
     cp_i+=1;
   );
-);
-
-input_section_proc_l = l;
-input_section_proc_r = r;
-input_section_mode === 1 ? (
-  diag_l = input_section_proc_l;
-  diag_r = input_section_proc_r;
-  diag_active = 1;
-) : input_section_mode === 2 ? (
-  diag_l = input_section_proc_l - input_section_in_l;
-  diag_r = input_section_proc_r - input_section_in_r;
-  diag_active = 1;
-);
 
 agc_section_in_l = l;
 agc_section_in_r = r;
@@ -3096,17 +3149,16 @@ startup_activity = max(absmax2(l, r), startup_activity * startup_activity_releas
 agc_l = l * agc_drive;
 agc_r = r * agc_drive;
 
-c26 === 1 ? (
-  low_l = agc_lp_l.onepole_lp2(agc_l, agc_split_a);
-  low_r = agc_lp_r.onepole_lp2(agc_r, agc_split_a);
+c26===2 ? (
+ low_l=coh_biquad_run(7100018,coh_biquad_run(7100000,agc_l));
+ low_r=coh_biquad_run(7100027,coh_biquad_run(7100009,agc_r));
+ high_l=coh_biquad_run(7100054,coh_biquad_run(7100036,agc_l));
+ high_r=coh_biquad_run(7100063,coh_biquad_run(7100045,agc_r));
 ) : (
-
-  low_l = agc_lp_l.onepole_lp(agc_l, agc_split_a);
-  low_r = agc_lp_r.onepole_lp(agc_r, agc_split_a);
+ c26===1 ? (low_l=agc_lp_l.onepole_lp2(agc_l,agc_split_a);low_r=agc_lp_r.onepole_lp2(agc_r,agc_split_a);)
+ : (low_l=agc_lp_l.onepole_lp(agc_l,agc_split_a);low_r=agc_lp_r.onepole_lp(agc_r,agc_split_a););
+ high_l=agc_l-low_l;high_r=agc_r-low_r;
 );
-high_l = agc_l - low_l;
-high_r = agc_r - low_r;
-
 low_det = absmax2(low_l, low_r);
 high_det = absmax2(high_l, high_r);
 full_det = absmax2(agc_l, agc_r);
@@ -3146,7 +3198,7 @@ gate_reopen_env > 0 ? (
 low_tgain = clamp(agc_target / max(low_env, 0.000001), agc_min_gain, agc_max_gain);
 high_tgain = clamp(agc_target / max(high_env, 0.000001), agc_min_gain, agc_max_gain);
 
-low_tgain = low_tgain * (1 - bass_coupling) + high_tgain * bass_coupling;
+(core_mode!==1 || c26!==2) ? low_tgain = low_tgain * (1 - bass_coupling) + high_tgain * bass_coupling;
 
 gate_effective > 0 ? (
   gated_low_tgain = min(low_tgain, agc_lgain);
@@ -3191,32 +3243,22 @@ agc_high_eff_gain = 1 + (agc_high_proc_gain - 1) * agc_high_authority;
 
 agc_out_l = agc_low_raw_l * agc_low_eff_gain + agc_high_raw_l * agc_high_eff_gain;
 agc_out_r = agc_low_raw_r * agc_low_eff_gain + agc_high_raw_r * agc_high_eff_gain;
+core_mode===1 && c26===2 ? (
+ cp_audio_low_l=agc_lp_l.onepole_lp(l,agc_split_a);cp_audio_low_r=agc_lp_r.onepole_lp(r,agc_split_a);
+ c22===2 ? (
+  agc_out_l=l*agc_high_eff_gain+cp_audio_low_l*(agc_low_eff_gain-agc_high_eff_gain);
+  agc_out_r=r*agc_high_eff_gain+cp_audio_low_r*(agc_low_eff_gain-agc_high_eff_gain);
+ );
+);
 
 l = agc_out_l;
 r = agc_out_r;
 
-agc_section_mode === 3 ? (
-  l = agc_section_in_l;
-  r = agc_section_in_r;
-) : (
 
   post_agc_smooth_drive_amt > 0.0000001 ? (
     l = post_agc_round_l.smooth_drive_rounder(l, post_agc_smooth_drive_amt) * post_agc_smooth_recovery_gain;
     r = post_agc_round_r.smooth_drive_rounder(r, post_agc_smooth_drive_amt) * post_agc_smooth_recovery_gain;
   );
-);
-
-agc_section_proc_l = l;
-agc_section_proc_r = r;
-agc_section_mode === 1 ? (
-  diag_l = agc_section_proc_l;
-  diag_r = agc_section_proc_r;
-  diag_active = 1;
-) : agc_section_mode === 2 ? (
-  diag_l = agc_section_proc_l - agc_section_in_l;
-  diag_r = agc_section_proc_r - agc_section_in_r;
-  diag_active = 1;
-);
 
 mastering_lookahead_samps > 0 ? (
   master_side_det = absmax2(l, r);
@@ -3227,13 +3269,6 @@ mastering_lookahead_samps > 0 ? (
   master_startup_armed > 0 ? (
     master_startup_active ? (
       master_startup_age < master_startup_prime_window ? (
-        i = 0;
-        loop(master_buf_len,
-          master_buf_l[i] = l;
-          master_buf_r[i] = r;
-          i += 1;
-        );
-        master_wrpos = 0;
         master_raw_env.peak_env_set(max(master_raw_det, 0.000001));
         master_amp_env.peak_env_set(max(master_amp_det, 0.000001));
         master_catch_env.peak_env_set(max(master_side_det, 0.000001));
@@ -3279,8 +3314,6 @@ mastering_lookahead_samps > 0 ? (
   master_startup_age = 0;
 );
 
-bass_section_in_l = l;
-bass_section_in_r = r;
 bass_pre_eq_l = l;
 bass_pre_eq_r = r;
 bass_boosted_l = bass_peak_l.biquad_run(l);
@@ -3645,23 +3678,6 @@ bass_clip > 0 ? (
   r = bc_high_r + bc_sub_r + bc_clip_r * bass_clip_makeup;
 );
 
-bass_section_proc_l = l;
-bass_section_proc_r = r;
-bass_section_mode === 1 ? (
-  diag_l = bass_section_proc_l;
-  diag_r = bass_section_proc_r;
-  diag_active = 1;
-) : bass_section_mode === 2 ? (
-  diag_l = bass_section_proc_l - bass_section_in_l;
-  diag_r = bass_section_proc_r - bass_section_in_r;
-  diag_active = 1;
-) : bass_section_mode === 3 ? (
-  l = bass_section_in_l;
-  r = bass_section_in_r;
-);
-
-xt2_section_in_l = l;
-xt2_section_in_r = r;
 
 l *= density_audio_gain;
 r *= density_audio_gain;
@@ -3748,13 +3764,12 @@ c22 === 4 ? (
 );
 
   c31 && c22!==2 && mb_shape>0 ? (
- cs_amount=mb_shape*mb_shape*(3-2*mb_shape);
- cs_gain=db2lin((c22===3 ? -0.04 : c22===4 ? -0.05 : 0)*cs_amount);b1_l*=cs_gain;b1_r*=cs_gain;
- cs_gain=db2lin((c22===3 ? 0.95 : c22===4 ? 0.93 : 0)*cs_amount);b2_l*=cs_gain;b2_r*=cs_gain;
- cs_gain=db2lin((c22===3 ? 1.68 : c22===4 ? 1.8 : 0)*cs_amount);b3_l*=cs_gain;b3_r*=cs_gain;
- cs_gain=db2lin((c22===3 ? 0.87 : c22===4 ? 0.61 : 0)*cs_amount);b4_l*=cs_gain;b4_r*=cs_gain;
- cs_gain=db2lin((c22===3 ? 0.47 : c22===4 ? 0.5 : 0)*cs_amount);b5_l*=cs_gain;b5_r*=cs_gain;
- cs_gain=db2lin((c22===3 ? 0.08 : c22===4 ? 0.02 : 0)*cs_amount);b6_l*=cs_gain;b6_r*=cs_gain;
+ b1_l*=cs_gain1;b1_r*=cs_gain1;
+ b2_l*=cs_gain2;b2_r*=cs_gain2;
+ b3_l*=cs_gain3;b3_r*=cs_gain3;
+ b4_l*=cs_gain4;b4_r*=cs_gain4;
+ b5_l*=cs_gain5;b5_r*=cs_gain5;
+ b6_l*=cs_gain6;b6_r*=cs_gain6;
 );
 
 c06 && adaptive_bass_foundation_guard_active ? (
@@ -3763,6 +3778,11 @@ c06 && adaptive_bass_foundation_guard_active ? (
   adapt_bass_feedback_count += 1;
 );
 
+core_mode===1 ? (
+  stream_air_mid_accum+=(b3_l*b3_l+b3_r*b3_r+b4_l*b4_l+b4_r*b4_r)*0.25;
+  stream_air_raw_accum+=(b6_l*b6_l+b6_r*b6_r)*0.5;
+  stream_bass_accum+=(b1_l*b1_l+b1_r*b1_r)*0.5;
+);
 adaptive_top_coupling > 0 ? (
   at_b4_det = absmax2(b4_l, b4_r);
   at_b5_det = absmax2(b5_l, b5_r);
@@ -3776,12 +3796,11 @@ adaptive_top_coupling > 0 ? (
   at_prog_det = max(absmax2(l, r), max(at_edge_det, at_air_det) * 1.08);
 
   at_edge_env = adapt_top_edge_env.peak_env(at_edge_det, adapt_top_det_attack, adapt_top_det_release);
-  at_edge_prog_env = adapt_top_edge_prog_env.peak_env(at_prog_det, adapt_top_det_attack, adapt_top_det_release);
-  at_edge_ratio = at_edge_env / max(at_edge_prog_env, 0.000001);
+  at_prog_env = adapt_top_prog_env.peak_env(at_prog_det, adapt_top_det_attack, adapt_top_det_release);
+  at_edge_ratio = at_edge_env / max(at_prog_env, 0.000001);
 
   at_air_env = adapt_top_air_env.peak_env(at_air_det, adapt_top_det_attack, adapt_top_det_release);
-  at_air_prog_env = adapt_top_air_prog_env.peak_env(at_prog_det, adapt_top_det_attack, adapt_top_det_release);
-  at_air_ratio = at_air_env / max(at_air_prog_env, 0.000001);
+  at_air_ratio = at_air_env / max(at_prog_env, 0.000001);
 
   at_edge_dull = clamp((adapt_top_edge_target_low - at_edge_ratio) * at_edge_dull_inv_denom, 0, 1);
   at_edge_bright = clamp((at_edge_ratio - adapt_top_edge_target_high) * at_edge_bright_inv_denom, 0, 1);
@@ -3828,6 +3847,7 @@ top_presence_adapt_gain = 1;
 b4_l *= presence_gain * top_presence_adapt_gain; b4_r *= presence_gain * top_presence_adapt_gain;
 b5_l *= presence_gain * top_presence_adapt_gain; b5_r *= presence_gain * top_presence_adapt_gain;
 b6_l *= brilliance_gain * top_air_adapt_gain; b6_r *= brilliance_gain * top_air_adapt_gain;
+core_mode===1 ? stream_air_driven_accum+=(b6_l*b6_l+b6_r*b6_r)*0.5;
 
 mb_src1_l = b1_l; mb_src1_r = b1_r;
 mb_src2_l = b2_l; mb_src2_r = b2_r;
@@ -3874,11 +3894,13 @@ comp_g4 = 1 - xt2_mix * (1 - comp_g4_raw);
 comp_g5 = 1 - xt2_mix * (1 - comp_g5_raw);
 comp_g6 = 1 - xt2_mix * (1 - comp_g6_raw);
 
+independent_stream=core_mode===1 && c22>=3;
+comp_link=independent_stream ? 0 : low_coherence*(1-podcast_contour);
 comp_low_shared_gain = sqrt(max(comp_g1 * comp_g2, 0.000001));
-comp_g1 = comp_g1 * (1 - low_coherence) + comp_low_shared_gain * low_coherence;
-comp_g2 = comp_g2 * (1 - low_coherence) + comp_low_shared_gain * low_coherence;
+comp_g1 = comp_g1 * (1 - comp_link) + comp_low_shared_gain * comp_link;
+comp_g2 = comp_g2 * (1 - comp_link) + comp_low_shared_gain * comp_link;
 
-comp_g6 = min(comp_g5, comp_g6);
+!independent_stream ? comp_g6 = min(comp_g5, comp_g6);
 comp_b1_l = mb_src1_l; comp_b1_r = mb_src1_r;
 comp_b2_l = mb_src2_l; comp_b2_r = mb_src2_r;
 comp_b3_l = mb_src3_l; comp_b3_r = mb_src3_r;
@@ -3888,11 +3910,6 @@ comp_b6_l = mb_src6_l; comp_b6_r = mb_src6_r;
 
 mb_clip_mix_work = clamp(mb_clip_mix, 0, 1);
 mb_clip_mix_work > 0 ? (
-  meter_mb_pre3 = absmax2(comp_b3_l, comp_b3_r);
-  meter_mb_pre4 = absmax2(comp_b4_l, comp_b4_r);
-  meter_mb_pre5 = absmax2(comp_b5_l, comp_b5_r);
-  meter_mb_pre6 = absmax2(comp_b6_l, comp_b6_r);
-
   dc3_amt = dc_cancel * 0.35;
   dc4_amt = dc_cancel * 0.55;
   dc5_amt = dc_cancel * 0.78;
@@ -3907,30 +3924,6 @@ mb_clip_mix_work > 0 ? (
   comp_b6_l = mb_clip6_l.mb_soft_clip_dc(comp_b6_l, mb_work_ref * 0.32, mb_clip_mix_work, 0.24, dc6_amt, dist_cancel_a);
   comp_b6_r = mb_clip6_r.mb_soft_clip_dc(comp_b6_r, mb_work_ref * 0.32, mb_clip_mix_work, 0.24, dc6_amt, dist_cancel_a);
 
-  meter_mb_post3 = absmax2(comp_b3_l, comp_b3_r);
-  meter_mb_post4 = absmax2(comp_b4_l, comp_b4_r);
-  meter_mb_post5 = absmax2(comp_b5_l, comp_b5_r);
-  meter_mb_post6 = absmax2(comp_b6_l, comp_b6_r);
-
-  meter_blk_mb_pre3 = max(meter_blk_mb_pre3, meter_mb_pre3);
-  meter_blk_mb_pre4 = max(meter_blk_mb_pre4, meter_mb_pre4);
-  meter_blk_mb_pre5 = max(meter_blk_mb_pre5, meter_mb_pre5);
-  meter_blk_mb_pre6 = max(meter_blk_mb_pre6, meter_mb_pre6);
-  meter_blk_mb_post3 = max(meter_blk_mb_post3, meter_mb_post3);
-  meter_blk_mb_post4 = max(meter_blk_mb_post4, meter_mb_post4);
-  meter_blk_mb_post5 = max(meter_blk_mb_post5, meter_mb_post5);
-  meter_blk_mb_post6 = max(meter_blk_mb_post6, meter_mb_post6);
-
-  meter_heavy_tick ? (
-    meter_mb_now_db = max(max(max(0, meter_to_db(meter_blk_mb_pre3) - meter_to_db(meter_blk_mb_post3)),
-                              max(0, meter_to_db(meter_blk_mb_pre4) - meter_to_db(meter_blk_mb_post4))),
-                          max(max(0, meter_to_db(meter_blk_mb_pre5) - meter_to_db(meter_blk_mb_post5)),
-                              max(0, meter_to_db(meter_blk_mb_pre6) - meter_to_db(meter_blk_mb_post6))));
-    meter_mb_clip_max_db = max(meter_mb_clip_max_db, meter_mb_now_db);
-    meter_note_activity(1, meter_mb_now_db * mb_comp_keep);
-    meter_blk_mb_pre3 = meter_blk_mb_pre4 = meter_blk_mb_pre5 = meter_blk_mb_pre6 = 0;
-    meter_blk_mb_post3 = meter_blk_mb_post4 = meter_blk_mb_post5 = meter_blk_mb_post6 = 0;
-  );
 );
 
 comp_p1_l = comp_b1_l * comp_g1; comp_p1_r = comp_b1_r * comp_g1;
@@ -3979,12 +3972,30 @@ comp_p1_l *= comp_rec1_gain; comp_p1_r *= comp_rec1_gain;
 comp_p2_l *= comp_rec2_gain; comp_p2_r *= comp_rec2_gain;
 comp_p3_l *= comp_rec3_gain; comp_p3_r *= comp_rec3_gain;
 
-lim_b1_det = absmax2(mb_src1_l, mb_src1_r);
-lim_b2_det = absmax2(mb_src2_l, mb_src2_r);
-lim_b3_det = absmax2(mb_src3_l, mb_src3_r);
-lim_b4_det = absmax2(mb_src4_l, mb_src4_r);
-lim_b5_det = absmax2(mb_src5_l, mb_src5_r);
-lim_b6_det = absmax2(mb_src6_l, mb_src6_r);
+// Approved 80% Stream anchor: the existing event limiter is fed by the
+// compressor output (serial) as peak-control authority rises, and the
+// existing band shaver deepens from 35% toward its approved 75% mix. The
+// shaver depth completes with the anchor timing (c41); the serial source
+// opens with the peak-control weight (c42). Existing cells only.
+lim_src1_l = c42 >= 1 ? comp_p1_l : mb_src1_l + (comp_p1_l - mb_src1_l)*c42;
+lim_src1_r = c42 >= 1 ? comp_p1_r : mb_src1_r + (comp_p1_r - mb_src1_r)*c42;
+lim_src2_l = c42 >= 1 ? comp_p2_l : mb_src2_l + (comp_p2_l - mb_src2_l)*c42;
+lim_src2_r = c42 >= 1 ? comp_p2_r : mb_src2_r + (comp_p2_r - mb_src2_r)*c42;
+lim_src3_l = c42 >= 1 ? comp_p3_l : mb_src3_l + (comp_p3_l - mb_src3_l)*c42;
+lim_src3_r = c42 >= 1 ? comp_p3_r : mb_src3_r + (comp_p3_r - mb_src3_r)*c42;
+lim_src4_l = c42 >= 1 ? comp_p4_l : mb_src4_l + (comp_p4_l - mb_src4_l)*c42;
+lim_src4_r = c42 >= 1 ? comp_p4_r : mb_src4_r + (comp_p4_r - mb_src4_r)*c42;
+lim_src5_l = c42 >= 1 ? comp_p5_l : mb_src5_l + (comp_p5_l - mb_src5_l)*c42;
+lim_src5_r = c42 >= 1 ? comp_p5_r : mb_src5_r + (comp_p5_r - mb_src5_r)*c42;
+lim_src6_l = c42 >= 1 ? comp_p6_l : mb_src6_l + (comp_p6_l - mb_src6_l)*c42;
+lim_src6_r = c42 >= 1 ? comp_p6_r : mb_src6_r + (comp_p6_r - mb_src6_r)*c42;
+
+lim_b1_det = absmax2(lim_src1_l, lim_src1_r);
+lim_b2_det = absmax2(lim_src2_l, lim_src2_r);
+lim_b3_det = absmax2(lim_src3_l, lim_src3_r);
+lim_b4_det = absmax2(lim_src4_l, lim_src4_r);
+lim_b5_det = absmax2(lim_src5_l, lim_src5_r);
+lim_b6_det = absmax2(lim_src6_l, lim_src6_r);
 
 lim_quiet1 = lim_work1*(1-0.000000000001);
 lim_quiet2 = lim_work2*(1-0.000000000001);
@@ -4007,18 +4018,18 @@ lim_g4 = lim_g4_raw;
 lim_g5 = lim_g5_raw;
 lim_g6 = lim_g6_raw;
 
-lim_p1_l = mb_src1_l * lim_g1; lim_p1_r = mb_src1_r * lim_g1;
-lim_p2_l = mb_src2_l * lim_g2; lim_p2_r = mb_src2_r * lim_g2;
-lim_p3_l = mb_src3_l * lim_g3; lim_p3_r = mb_src3_r * lim_g3;
-lim_p4_l = mb_src4_l * lim_g4; lim_p4_r = mb_src4_r * lim_g4;
-lim_p5_l = mb_src5_l * lim_g5; lim_p5_r = mb_src5_r * lim_g5;
-lim_p6_l = mb_src6_l * lim_g6; lim_p6_r = mb_src6_r * lim_g6;
+lim_p1_l = lim_src1_l * lim_g1; lim_p1_r = lim_src1_r * lim_g1;
+lim_p2_l = lim_src2_l * lim_g2; lim_p2_r = lim_src2_r * lim_g2;
+lim_p3_l = lim_src3_l * lim_g3; lim_p3_r = lim_src3_r * lim_g3;
+lim_p4_l = lim_src4_l * lim_g4; lim_p4_r = lim_src4_r * lim_g4;
+lim_p5_l = lim_src5_l * lim_g5; lim_p5_r = lim_src5_r * lim_g5;
+lim_p6_l = lim_src6_l * lim_g6; lim_p6_r = lim_src6_r * lim_g6;
 
 lim_p4_l *= mb_presence_post; lim_p4_r *= mb_presence_post;
 lim_p5_l *= mb_presence_post; lim_p5_r *= mb_presence_post;
 lim_p6_l *= mb_brilliance_post; lim_p6_r *= mb_brilliance_post;
 
-lim_soft_amt = 0.35;
+lim_soft_amt = 0.35 + 0.40*c41;
 lim_soft_shape = 0.75;
 lim_p1_l = lim_band_clip(lim_p1_l, lim_work1, lim_soft_amt, lim_soft_shape);
 lim_p1_r = lim_band_clip(lim_p1_r, lim_work1, lim_soft_amt, lim_soft_shape);
@@ -4144,6 +4155,42 @@ shape_servo_active ? (
     shape_servo5_tgt_db = clamp((shape_tgt5_db - shape_ratio5_db) * 0.18, -1.10, 1.15) * shape_hi_amt;
     shape_servo6_tgt_db = clamp((shape_tgt6_db - shape_ratio6_db) * 0.18, -1.35, 1.35) * shape_hi_amt;
 
+    independent_stream ? (
+      shape_servo5_tgt_db-=clamp((shape_ratio5_db-shape_tgt5_db)*0.45,0,2)*mb_shape;
+      shape_servo6_tgt_db-=clamp((shape_ratio6_db-shape_tgt6_db)*0.50,0,3)*mb_shape;
+    );
+    // Stream-only measured bass and air loss, guarded by source and post-Density balance.
+    core_mode===1 ? (
+      stream_air_mid_level+=shape_servo_lvl_a_blk*(stream_air_mid_accum*0.03125-stream_air_mid_level);
+      stream_air_raw_level+=shape_servo_lvl_a_blk*(stream_air_raw_accum*0.03125-stream_air_raw_level);
+      stream_air_driven_level+=shape_servo_lvl_a_blk*(stream_air_driven_accum*0.03125-stream_air_driven_level);
+      stream_bass_level+=shape_servo_lvl_a_blk*(stream_bass_accum*0.03125-stream_bass_level);
+      stream_air_mid_accum=stream_air_raw_accum=stream_air_driven_accum=stream_bass_accum=0;
+      stream_air_mid_level>0.000009 && stream_bass_level>0.000000001 ? (
+        stream_bass_ratio_db=10*log10(stream_bass_level/stream_air_mid_level);
+        stream_bass_relative_loss=stream_bass_ratio_db-shape_ratio1_db;
+        stream_bass_guard=clamp((18-stream_bass_ratio_db)/7,0,1);
+        stream_bass_cut_guard=adaptive_bass_foundation_guard_active ? clamp((2.5-max(adapt_bass_model_deep_cut_state_db,adapt_bass_model_useful_cut_state_db))/2,0,1) : 1;
+        stream_bass_boost_guard=adaptive_bass_foundation_guard_active ? clamp((3-max(adapt_bass_model_deep_boost_state_db,adapt_bass_model_useful_boost_state_db))/2,0,1) : 1;
+        stream_bass_makeup=min(5.5,1.15*max(0,stream_bass_relative_loss-(shape_servo1_tgt_db-(shape_servo3_tgt_db+shape_servo4_tgt_db)*0.5)));
+        shape_servo1_tgt_db+=stream_bass_makeup*stream_bass_guard*stream_bass_cut_guard*stream_bass_boost_guard*clamp(c37/6,0,1);
+      );
+      stream_air_raw_db=10*log10(max(stream_air_raw_level,0.000000000001)/max(stream_air_mid_level,0.000000000001));
+      stream_air_fork=mb_comp_keep+mb_comp_limiter*mb_limiter_fork_cal_gain*mb_brilliance_post;
+      stream_air_loss_db=10*log10(max(stream_air_driven_level*stream_air_fork*stream_air_fork,0.000000000001)/max(shape_lvl6,0.000000000001));
+      stream_air_mid_level>0.000009 && stream_air_raw_level>0.000000001 ? (
+        stream_air_source_guard=clamp((6-stream_air_raw_db)/6,0,1);
+        stream_air_post_guard=clamp((shape_tgt6_db+6-shape_ratio6_db)/6,0,1);
+        stream_air_recovery_scale=0.95+0.40*clamp((8-c37)/2,0,1);
+        shape_servo6_tgt_db+=min(6.5,max(0,stream_air_loss_db)*stream_air_recovery_scale)*stream_air_source_guard*stream_air_post_guard*clamp(c37/6,0,1);
+      );
+    );
+    podcast_contour>0 ? (
+      shape_ref_lvl>0.003 ? (
+       shape_servo5_tgt_db+=podcast_contour*clamp((-0.5-shape_ratio5_db)*1.1,0,8);
+       shape_servo6_tgt_db+=podcast_contour*clamp((-3-shape_ratio6_db)*1.1,0,10);
+      ) : (shape_servo5_tgt_db=shape_servo5_db;shape_servo6_tgt_db=shape_servo6_db;);
+    );
     shape_servo1_db += shape_servo_gain_a_blk * (shape_servo1_tgt_db - shape_servo1_db);
     shape_servo2_db += shape_servo_gain_a_blk * (shape_servo2_tgt_db - shape_servo2_db);
     shape_servo3_db += shape_servo_gain_a_blk * (shape_servo3_tgt_db - shape_servo3_db);
@@ -4188,63 +4235,11 @@ density_protection_drive_gain !== 1 ? (
   p6_l *= density_protection_drive_gain; p6_r *= density_protection_drive_gain;
 );
 
-blend_g1 = comp_g1 * mb_comp_keep + lim_g1 * mb_comp_limiter;
-blend_g2 = comp_g2 * mb_comp_keep + lim_g2 * mb_comp_limiter;
-blend_g3 = comp_g3 * mb_comp_keep + lim_g3 * mb_comp_limiter;
-blend_g4 = comp_g4 * mb_comp_keep + lim_g4 * mb_comp_limiter;
-blend_g5 = comp_g5 * mb_comp_keep + lim_g5 * mb_comp_limiter;
-blend_g6 = comp_g6 * mb_comp_keep + lim_g6 * mb_comp_limiter;
-meter_blk_gr_min1 = min(meter_blk_gr_min1, max(blend_g1, 0.000001));
-meter_blk_gr_min2 = min(meter_blk_gr_min2, max(blend_g2, 0.000001));
-meter_blk_gr_min3 = min(meter_blk_gr_min3, max(blend_g3, 0.000001));
-meter_blk_gr_min4 = min(meter_blk_gr_min4, max(blend_g4, 0.000001));
-meter_blk_gr_min5 = min(meter_blk_gr_min5, max(blend_g5, 0.000001));
-meter_blk_gr_min6 = min(meter_blk_gr_min6, max(blend_g6, 0.000001));
-meter_heavy_tick ? (
-  meter_gain_reduction1_now = max(0, -lin2db(meter_blk_gr_min1));
-  meter_gain_reduction2_now = max(0, -lin2db(meter_blk_gr_min2));
-  meter_gain_reduction3_now = max(0, -lin2db(meter_blk_gr_min3));
-  meter_gain_reduction4_now = max(0, -lin2db(meter_blk_gr_min4));
-  meter_gain_reduction5_now = max(0, -lin2db(meter_blk_gr_min5));
-  meter_gain_reduction6_now = max(0, -lin2db(meter_blk_gr_min6));
-  meter_gain_reduction1_max = max(meter_gain_reduction1_max, meter_gain_reduction1_now);
-  meter_gain_reduction2_max = max(meter_gain_reduction2_max, meter_gain_reduction2_now);
-  meter_gain_reduction3_max = max(meter_gain_reduction3_max, meter_gain_reduction3_now);
-  meter_gain_reduction4_max = max(meter_gain_reduction4_max, meter_gain_reduction4_now);
-  meter_gain_reduction5_max = max(meter_gain_reduction5_max, meter_gain_reduction5_now);
-  meter_gain_reduction6_max = max(meter_gain_reduction6_max, meter_gain_reduction6_now);
-  meter_blk_gr_min1 = meter_blk_gr_min2 = meter_blk_gr_min3 = 1;
-  meter_blk_gr_min4 = meter_blk_gr_min5 = meter_blk_gr_min6 = 1;
+podcast_contour>0 ? (
+ p1_l*=podcast_low_makeup1;p1_r*=podcast_low_makeup1;
+ p2_l*=podcast_low_makeup2;p2_r*=podcast_low_makeup2;
 );
 
-density_round_strength > 0 ? (
-  dr_lvl1 = absmax2(p1_l, p1_r); dr_lvl2 = absmax2(p2_l, p2_r); dr_lvl3 = absmax2(p3_l, p3_r);
-  dr_lvl4 = absmax2(p4_l, p4_r); dr_lvl5 = absmax2(p5_l, p5_r); dr_lvl6 = absmax2(p6_l, p6_r);
-  density_round_fast1 = dr_lvl1 > density_round_fast1 ? dr_lvl1 + density_round_fast_attack*(density_round_fast1-dr_lvl1) : dr_lvl1 + density_round_fast_release*(density_round_fast1-dr_lvl1);
-  density_round_fast2 = dr_lvl2 > density_round_fast2 ? dr_lvl2 + density_round_fast_attack*(density_round_fast2-dr_lvl2) : dr_lvl2 + density_round_fast_release*(density_round_fast2-dr_lvl2);
-  density_round_fast3 = dr_lvl3 > density_round_fast3 ? dr_lvl3 + density_round_fast_attack*(density_round_fast3-dr_lvl3) : dr_lvl3 + density_round_fast_release*(density_round_fast3-dr_lvl3);
-  density_round_fast4 = dr_lvl4 > density_round_fast4 ? dr_lvl4 + density_round_fast_attack*(density_round_fast4-dr_lvl4) : dr_lvl4 + density_round_fast_release*(density_round_fast4-dr_lvl4);
-  density_round_fast5 = dr_lvl5 > density_round_fast5 ? dr_lvl5 + density_round_fast_attack*(density_round_fast5-dr_lvl5) : dr_lvl5 + density_round_fast_release*(density_round_fast5-dr_lvl5);
-  density_round_fast6 = dr_lvl6 > density_round_fast6 ? dr_lvl6 + density_round_fast_attack*(density_round_fast6-dr_lvl6) : dr_lvl6 + density_round_fast_release*(density_round_fast6-dr_lvl6);
-  density_round_slow1 = dr_lvl1 > density_round_slow1 ? dr_lvl1 + density_round_slow_attack*(density_round_slow1-dr_lvl1) : dr_lvl1 + density_round_slow_release*(density_round_slow1-dr_lvl1);
-  density_round_slow2 = dr_lvl2 > density_round_slow2 ? dr_lvl2 + density_round_slow_attack*(density_round_slow2-dr_lvl2) : dr_lvl2 + density_round_slow_release*(density_round_slow2-dr_lvl2);
-  density_round_slow3 = dr_lvl3 > density_round_slow3 ? dr_lvl3 + density_round_slow_attack*(density_round_slow3-dr_lvl3) : dr_lvl3 + density_round_slow_release*(density_round_slow3-dr_lvl3);
-  density_round_slow4 = dr_lvl4 > density_round_slow4 ? dr_lvl4 + density_round_slow_attack*(density_round_slow4-dr_lvl4) : dr_lvl4 + density_round_slow_release*(density_round_slow4-dr_lvl4);
-  density_round_slow5 = dr_lvl5 > density_round_slow5 ? dr_lvl5 + density_round_slow_attack*(density_round_slow5-dr_lvl5) : dr_lvl5 + density_round_slow_release*(density_round_slow5-dr_lvl5);
-  density_round_slow6 = dr_lvl6 > density_round_slow6 ? dr_lvl6 + density_round_slow_attack*(density_round_slow6-dr_lvl6) : dr_lvl6 + density_round_slow_release*(density_round_slow6-dr_lvl6);
-  dr_ratio1 = density_round_fast1/max(density_round_slow1,0.0000001); dr_ratio2 = density_round_fast2/max(density_round_slow2,0.0000001); dr_ratio3 = density_round_fast3/max(density_round_slow3,0.0000001);
-  dr_ratio4 = density_round_fast4/max(density_round_slow4,0.0000001); dr_ratio5 = density_round_fast5/max(density_round_slow5,0.0000001); dr_ratio6 = density_round_fast6/max(density_round_slow6,0.0000001);
-  dr_onset1 = clamp((dr_ratio1-1.08)/0.42,0,1); dr_onset2 = clamp((dr_ratio2-1.08)/0.42,0,1); dr_onset3 = clamp((dr_ratio3-1.08)/0.42,0,1);
-  dr_onset4 = clamp((dr_ratio4-1.08)/0.42,0,1); dr_onset5 = clamp((dr_ratio5-1.08)/0.42,0,1); dr_onset6 = clamp((dr_ratio6-1.08)/0.42,0,1);
-  dr_spike1 = clamp((dr_lvl1-density_round_slow1*1.10)/(density_round_slow1*0.90+0.0000001),0,1); dr_spike2 = clamp((dr_lvl2-density_round_slow2*1.10)/(density_round_slow2*0.90+0.0000001),0,1); dr_spike3 = clamp((dr_lvl3-density_round_slow3*1.10)/(density_round_slow3*0.90+0.0000001),0,1);
-  dr_spike4 = clamp((dr_lvl4-density_round_slow4*1.10)/(density_round_slow4*0.90+0.0000001),0,1); dr_spike5 = clamp((dr_lvl5-density_round_slow5*1.10)/(density_round_slow5*0.90+0.0000001),0,1); dr_spike6 = clamp((dr_lvl6-density_round_slow6*1.10)/(density_round_slow6*0.90+0.0000001),0,1);
-  dr_target1=dr_onset1*(0.30+0.70*dr_spike1); dr_target2=dr_onset2*(0.30+0.70*dr_spike2); dr_target3=dr_onset3*(0.30+0.70*dr_spike3);
-  dr_target4=dr_onset4*(0.30+0.70*dr_spike4); dr_target5=dr_onset5*(0.30+0.70*dr_spike5); dr_target6=dr_onset6*(0.30+0.70*dr_spike6);
-  dr_gc1=dr_target1>density_round_permission1?density_round_gate_attack:density_round_gate_release; dr_gc2=dr_target2>density_round_permission2?density_round_gate_attack:density_round_gate_release; dr_gc3=dr_target3>density_round_permission3?density_round_gate_attack:density_round_gate_release;
-  dr_gc4=dr_target4>density_round_permission4?density_round_gate_attack:density_round_gate_release; dr_gc5=dr_target5>density_round_permission5?density_round_gate_attack:density_round_gate_release; dr_gc6=dr_target6>density_round_permission6?density_round_gate_attack:density_round_gate_release;
-  density_round_permission1=dr_target1+dr_gc1*(density_round_permission1-dr_target1); density_round_permission2=dr_target2+dr_gc2*(density_round_permission2-dr_target2); density_round_permission3=dr_target3+dr_gc3*(density_round_permission3-dr_target3);
-  density_round_permission4=dr_target4+dr_gc4*(density_round_permission4-dr_target4); density_round_permission5=dr_target5+dr_gc5*(density_round_permission5-dr_target5); density_round_permission6=dr_target6+dr_gc6*(density_round_permission6-dr_target6);
-);
 
 effective_snubber_lookahead > 0 ? (
   srdpos = snub_wrpos - effective_snubber_lookahead;
@@ -4355,10 +4350,6 @@ upper_snubber > 0 ? (
   us_mix5 = us_amt * us_ngate5 * 0.92;
   us_mix6 = us_amt * us_ngate6 * 0.62;
 
-  us_pre4 = absmax2(dp4_l, dp4_r);
-  us_pre5 = absmax2(dp5_l, dp5_r);
-  us_pre6 = absmax2(dp6_l, dp6_r);
-
   dp4_l = pure_peak_round(dp4_l, us_th4, us_mix4, 0.42 + 0.10 * us_amt);
   dp4_r = pure_peak_round(dp4_r, us_th4, us_mix4, 0.42 + 0.10 * us_amt);
   dp5_l = pure_peak_round(dp5_l, us_th5, us_mix5, 0.48 + 0.14 * us_amt);
@@ -4369,24 +4360,6 @@ upper_snubber > 0 ? (
   dp6_l *= us_tgain6;
   dp6_r *= us_tgain6;
 
-  us_post4 = absmax2(dp4_l, dp4_r);
-  us_post5 = absmax2(dp5_l, dp5_r);
-  us_post6 = absmax2(dp6_l, dp6_r);
-  meter_blk_us_pre4 = max(meter_blk_us_pre4, us_pre4);
-  meter_blk_us_pre5 = max(meter_blk_us_pre5, us_pre5);
-  meter_blk_us_pre6 = max(meter_blk_us_pre6, us_pre6);
-  meter_blk_us_post4 = max(meter_blk_us_post4, us_post4);
-  meter_blk_us_post5 = max(meter_blk_us_post5, us_post5);
-  meter_blk_us_post6 = max(meter_blk_us_post6, us_post6);
-  meter_heavy_tick ? (
-    us_red4_db = max(0, meter_to_db(meter_blk_us_pre4) - meter_to_db(meter_blk_us_post4));
-    us_red5_db = max(0, meter_to_db(meter_blk_us_pre5) - meter_to_db(meter_blk_us_post5));
-    us_red6_db = max(0, meter_to_db(meter_blk_us_pre6) - meter_to_db(meter_blk_us_post6));
-    meter_us_now_db = max(max(us_red4_db, us_red5_db), us_red6_db);
-    meter_note_activity(3, meter_us_now_db);
-    meter_blk_us_pre4 = meter_blk_us_pre5 = meter_blk_us_pre6 = 0;
-    meter_blk_us_post4 = meter_blk_us_post5 = meter_blk_us_post6 = 0;
-  );
 );
 
 p1_l = dp1_l; p1_r = dp1_r;
@@ -4396,20 +4369,6 @@ p4_l = dp4_l; p4_r = dp4_r;
 p5_l = dp5_l; p5_r = dp5_r;
 p6_l = dp6_l; p6_r = dp6_r;
 
-density_round_strength > 0 ? (
-  dr_wet1 = smoothstep01((density_round_permission1-0.03)/(0.27-0.03)); dr_wet1 *= dr_wet1 * dr_wet1;
-  dr_wet2 = smoothstep01((density_round_permission2-0.03)/(0.27-0.03)); dr_wet2 *= dr_wet2 * dr_wet2;
-  dr_wet3 = smoothstep01((density_round_permission3-0.03)/(0.27-0.03)); dr_wet3 *= dr_wet3 * dr_wet3;
-  dr_wet4 = smoothstep01((density_round_permission4-0.05)/(0.29-0.05)); dr_wet4 *= dr_wet4 * dr_wet4;
-  dr_wet5 = smoothstep01((density_round_permission5-0.08)/(0.31-0.08)); dr_wet5 *= dr_wet5 * dr_wet5;
-  dr_wet6 = smoothstep01((density_round_permission6-0.12)/(0.33-0.12)); dr_wet6 *= dr_wet6 * dr_wet6;
-  dr_in_l=p1_l; dr_in_r=p1_r; dr_shape_l=density_round1_l.smooth_drive_rounder(dr_in_l*1.940885878,0.50*density_round_strength)/1.940885878; dr_shape_r=density_round1_r.smooth_drive_rounder(dr_in_r*1.940885878,0.50*density_round_strength)/1.940885878; p1_l=dr_in_l+dr_wet1*(dr_shape_l-dr_in_l); p1_r=dr_in_r+dr_wet1*(dr_shape_r-dr_in_r);
-  dr_in_l=p2_l; dr_in_r=p2_r; dr_shape_l=density_round2_l.smooth_drive_rounder(dr_in_l*1.627421316,0.55*density_round_strength)/1.627421316; dr_shape_r=density_round2_r.smooth_drive_rounder(dr_in_r*1.627421316,0.55*density_round_strength)/1.627421316; p2_l=dr_in_l+dr_wet2*(dr_shape_l-dr_in_l); p2_r=dr_in_r+dr_wet2*(dr_shape_r-dr_in_r);
-  dr_in_l=p3_l; dr_in_r=p3_r; dr_shape_l=density_round3_l.smooth_drive_rounder(dr_in_l*1.995262315,0.60*density_round_strength)/1.995262315; dr_shape_r=density_round3_r.smooth_drive_rounder(dr_in_r*1.995262315,0.60*density_round_strength)/1.995262315; p3_l=dr_in_l+dr_wet3*(dr_shape_l-dr_in_l); p3_r=dr_in_r+dr_wet3*(dr_shape_r-dr_in_r);
-  dr_in_l=p4_l; dr_in_r=p4_r; dr_shape_l=density_round4_l.smooth_drive_rounder(dr_in_l*2.471724145,0.72*density_round_strength)/2.471724145; dr_shape_r=density_round4_r.smooth_drive_rounder(dr_in_r*2.471724145,0.72*density_round_strength)/2.471724145; p4_l=dr_in_l+dr_wet4*(dr_shape_l-dr_in_l); p4_r=dr_in_r+dr_wet4*(dr_shape_r-dr_in_r);
-  dr_in_l=p5_l; dr_in_r=p5_r; dr_shape_l=density_round5_l.smooth_drive_rounder(dr_in_l*4.125722371,0.86*density_round_strength)/4.125722371; dr_shape_r=density_round5_r.smooth_drive_rounder(dr_in_r*4.125722371,0.86*density_round_strength)/4.125722371; p5_l=dr_in_l+dr_wet5*(dr_shape_l-dr_in_l); p5_r=dr_in_r+dr_wet5*(dr_shape_r-dr_in_r);
-  dr_in_l=p6_l; dr_in_r=p6_r; dr_shape_l=density_round6_l.smooth_drive_rounder(dr_in_l*7.353599955,1.00*density_round_strength)/7.353599955; dr_shape_r=density_round6_r.smooth_drive_rounder(dr_in_r*7.353599955,1.00*density_round_strength)/7.353599955; p6_l=dr_in_l+dr_wet6*(dr_shape_l-dr_in_l); p6_r=dr_in_r+dr_wet6*(dr_shape_r-dr_in_r);
-);
 
 sum_l = p1_l + p2_l + p3_l + p4_l + p5_l + p6_l;
 sum_r = p1_r + p2_r + p3_r + p4_r + p5_r + p6_r;
@@ -4417,14 +4376,6 @@ recomb_l = soft_clip_knee(sum_l, recomb_clip_thresh, recomb_clip_knee);
 recomb_r = soft_clip_knee(sum_r, recomb_clip_thresh, recomb_clip_knee);
 l = sum_l + recomb_control * (recomb_l - sum_l);
 r = sum_r + recomb_control * (recomb_r - sum_r);
-
-meter_blk_recomb_pre = max(meter_blk_recomb_pre, absmax2(sum_l, sum_r));
-meter_blk_recomb_post = max(meter_blk_recomb_post, absmax2(l, r));
-meter_heavy_tick ? (
-  meter_recomb_now_db = max(0, meter_to_db(meter_blk_recomb_pre) - meter_to_db(meter_blk_recomb_post));
-  meter_note_activity(2, meter_recomb_now_db);
-  meter_blk_recomb_pre = meter_blk_recomb_post = 0;
-);
 
 transition_fill > 0 ? (
   l = transition_peak_l.biquad_run(l);
@@ -4436,10 +4387,6 @@ low_bass_floor > 0 ? (
   r = low_floor_r.biquad_run(r);
 );
 
-xt2_section_mode === 3 ? (
-  l = xt2_section_in_l;
-  r = xt2_section_in_r;
-) : (
 
   post_xt2_smooth_drive_amt > 0.0000001 ? (
     l = post_xt2_round_l.smooth_drive_rounder(l, post_xt2_smooth_drive_amt) * post_xt2_smooth_recovery_gain;
@@ -4451,35 +4398,7 @@ xt2_section_mode === 3 ? (
 
   l *= density_output_gain;
   r *= density_output_gain;
-);
 
-xt2_section_proc_l = l;
-xt2_section_proc_r = r;
-xt2_ref_l = xt2_section_in_l;
-xt2_ref_r = xt2_section_in_r;
-effective_snubber_lookahead > 0 ? (
-  dxrdpos = diag_xt2_wrpos - effective_snubber_lookahead;
-  dxrdpos < 0 ? dxrdpos += diag_xt2_buf_len;
-  xt2_ref_l = diag_xt2_l[dxrdpos];
-  xt2_ref_r = diag_xt2_r[dxrdpos];
-  diag_xt2_l[diag_xt2_wrpos] = xt2_section_in_l;
-  diag_xt2_r[diag_xt2_wrpos] = xt2_section_in_r;
-  diag_xt2_wrpos += 1;
-  diag_xt2_wrpos >= diag_xt2_buf_len ? diag_xt2_wrpos = 0;
-);
-
-xt2_section_mode === 1 ? (
-  diag_l = xt2_section_proc_l;
-  diag_r = xt2_section_proc_r;
-  diag_active = 1;
-) : xt2_section_mode === 2 ? (
-  diag_l = xt2_section_proc_l - xt2_ref_l;
-  diag_r = xt2_section_proc_r - xt2_ref_r;
-  diag_active = 1;
-);
-
-stereo_section_in_l = l;
-stereo_section_in_r = r;
 
 stereo_section_active ? (
  mid=(l+r)*0.5;side=(l-r)*0.5;width_scale=p054*0.01;width_extra_request=max(0,width_scale-1);
@@ -4493,175 +4412,28 @@ pre_k > 0 ? (
   r = pre_r.fm_emph(r, pre_k);
 );
 
-stereo_section_proc_l = l;
-stereo_section_proc_r = r;
-stereo_section_mode === 1 ? (
-  diag_l = stereo_section_proc_l;
-  diag_r = stereo_section_proc_r;
-  diag_active = 1;
-) : stereo_section_mode === 2 ? (
-  diag_l = stereo_section_proc_l - stereo_section_in_l;
-  diag_r = stereo_section_proc_r - stereo_section_in_r;
-  diag_active = 1;
+final_threshold_drive_s <= 0 ? final_threshold_drive_s=final_threshold_drive_target;
+final_threshold_drive_s=final_threshold_drive_target+final_threshold_smooth*(final_threshold_drive_s-final_threshold_drive_target);
+hybrid_limit=ceiling;
+hybrid_raw_l[hybrid_write]=l;hybrid_raw_r[hybrid_write]=r;
+hybrid_makeup[hybrid_write]=final_threshold_drive_s;hybrid_eventgate[hybrid_write]=0;
+hybrid_cand_l=l;hybrid_cand_r=r;
+!peak_only_final ? (
+ cp_a=clipper_ms_mode ? (l+r)*0.5 : l;cp_b=clipper_ms_mode ? (l-r)*0.5 : r;
+ cp_ca=soft_clip_knee(soft_clip_knee(cp_a,clip_stage1,clip_knee1),clip_stage2,clip_knee2);
+ cp_cb=soft_clip_knee(soft_clip_knee(cp_b,clip_stage1,clip_knee1),clip_stage2,clip_knee2);
+ cp_ca=sign(cp_a)*max(abs(cp_ca),abs(cp_a)*hybrid_min_gain);
+ cp_cb=sign(cp_b)*max(abs(cp_cb),abs(cp_b)*hybrid_min_gain);
+ hybrid_cand_l=clipper_ms_mode ? cp_ca+cp_cb : cp_ca;
+ hybrid_cand_r=clipper_ms_mode ? cp_ca-cp_cb : cp_cb;
 );
-
-final_section_in_l = l;
-final_section_in_r = r;
-final_in_mid = (final_section_in_l + final_section_in_r) * 0.5;
-final_in_side = (final_section_in_l - final_section_in_r) * 0.5;
-meter_final_in_mid_peak = max(meter_final_in_mid_peak, abs(final_in_mid));
-meter_final_in_side_peak = max(meter_final_in_side_peak, abs(final_in_side));
-
-final_threshold_drive_s <= 0 ? final_threshold_drive_s = final_threshold_drive_target;
-final_threshold_drive_s = final_threshold_drive_target + final_threshold_smooth * (final_threshold_drive_s - final_threshold_drive_target);
-final_threshold_drive = final_threshold_drive_s;
-
-final_threshold_makeup_cancel = 1;
-
-final_delta_ref_pre_l = final_section_in_l * final_threshold_drive * final_threshold_makeup_cancel * output_gain;
-final_delta_ref_pre_r = final_section_in_r * final_threshold_drive * final_threshold_makeup_cancel * output_gain;
-
-l *= final_threshold_drive;
-r *= final_threshold_drive;
-
-final_threshold_drive > 1.000001 ? (
-  threshold_guard_det = absmax2(l, r);
-  threshold_guard_target = threshold_guard_det > clip_ref ? clip_ref / max(threshold_guard_det, 0.000001) : 1;
-  threshold_guard_target < final_threshold_guard_gain ? (
-    final_threshold_guard_gain = threshold_guard_target;
-  ) : (
-    final_threshold_guard_gain = threshold_guard_target + clip_release * (final_threshold_guard_gain - threshold_guard_target);
-  );
-  l *= final_threshold_guard_gain;
-  r *= final_threshold_guard_gain;
-) : (
-  final_threshold_guard_gain = 1 + clip_release * (final_threshold_guard_gain - 1);
-);
-
-clip_full_det = absmax2(l, r);
-clip_full_env = final_full_env.peak_env(clip_full_det, clip_attack, clip_release);
-level_factor = clamp((clip_full_env - ceiling * 0.55) * inv_level_factor_denom, 0, 1);
-protect_db = peak_only_final ? 0 : -2.0 * clip_restraint * level_factor;
-dynamic_clip_gain = db2lin(protect_db);
-meter_blk_guard_min = min(meter_blk_guard_min, max(dynamic_clip_gain, 0.000001));
-meter_heavy_tick ? (
-  meter_guard_now_db = max(0, -lin2db(meter_blk_guard_min));
-  meter_note_activity(5, meter_guard_now_db);
-  meter_blk_guard_min = 1;
-);
-final_drive_gain = dynamic_clip_gain;
-
-l *= final_drive_gain;
-r *= final_drive_gain;
-
-cf_process(l,r,final_delta_ref_pre_l,final_delta_ref_pre_r,final_threshold_drive_s,1);
-l=cf_out_l;r=cf_out_r;
-final_delta_ref_pre_l=cf_out_rl;final_delta_ref_pre_r=cf_out_rr;
-pre_det=cf_peak;
-pre_tgain = preclip.linked_limiter_gain(pre_det, prelimit_thresh, clip_attack, clip_release);
-pre_tgain = 1 - prelimit_mix * (1 - pre_tgain);
-meter_blk_preclip_min = min(meter_blk_preclip_min, max(pre_tgain, 0.000001));
-meter_heavy_tick ? (
-  meter_preclip_now_db = max(0, -lin2db(meter_blk_preclip_min));
-  meter_preclip_max_db = max(meter_preclip_max_db, meter_preclip_now_db);
-  meter_note_activity(4, meter_preclip_now_db);
-  meter_blk_preclip_min = 1;
-);
-l *= pre_tgain;
-r *= pre_tgain;
-
-clip_in_l = l;
-clip_in_r = r;
-peak_only_final ? (clip_l=clip_in_l;clip_r=clip_in_r;) : clipper_ms_mode ? (
-
-  clip_mid = (clip_in_l + clip_in_r) * 0.5;
-  clip_side = (clip_in_l - clip_in_r) * 0.5;
-  clip_mid = soft_clip_knee(clip_mid, clip_stage1, clip_knee1);
-  clip_side = soft_clip_knee(clip_side, clip_stage1, clip_knee1);
-  clip_mid = soft_clip_knee(clip_mid, clip_stage2, clip_knee2);
-  clip_side = soft_clip_knee(clip_side, clip_stage2, clip_knee2);
-  clip_l = clip_mid + clip_side;
-  clip_r = clip_mid - clip_side;
-) : (
-  clip_l = soft_clip_knee(clip_in_l, clip_stage1, clip_knee1);
-  clip_r = soft_clip_knee(clip_in_r, clip_stage1, clip_knee1);
-  clip_l = soft_clip_knee(clip_l, clip_stage2, clip_knee2);
-  clip_r = soft_clip_knee(clip_r, clip_stage2, clip_knee2);
-);
-
-meter_blk_finalclip_pre = max(meter_blk_finalclip_pre, absmax2(clip_in_l, clip_in_r));
-meter_blk_finalclip_post = max(meter_blk_finalclip_post, absmax2(clip_l, clip_r));
-meter_heavy_tick ? (
-  meter_final_clip_now_db = max(0, meter_to_db(meter_blk_finalclip_pre) - meter_to_db(meter_blk_finalclip_post));
-  meter_final_clip_max_db = max(meter_final_clip_max_db, meter_final_clip_now_db);
-  meter_note_activity(6, meter_final_clip_now_db);
-  meter_blk_finalclip_pre = meter_blk_finalclip_post = 0;
-);
-dist_l = clip_l - clip_in_l;
-dist_r = clip_r - clip_in_r;
-dist_low_l = dist_lpf_l.onepole_lp(dist_l, dist_cancel_a);
-dist_low_r = dist_lpf_r.onepole_lp(dist_r, dist_cancel_a);
-
-l = clip_l - dist_low_l * dc_cancel * 0.45;
-r = clip_r - dist_low_r * dc_cancel * 0.45;
-
-p080===1 ? (l=cf_lp1_l.biquad_run(l);r=cf_lp1_r.biquad_run(r);)
- : p080>=2 ? (l=cf_lp2_l.biquad_run(cf_lp1_l.biquad_run(l));r=cf_lp2_r.biquad_run(cf_lp1_r.biquad_run(r)););
-l *= output_gain;
-r *= output_gain;
-
-fcs_thresh = fcs_thresh_setting;
-meter_final_safety_pre = absmax2(l, r);
-ov_l = l - hard_limit(l, fcs_thresh);
-ov_r = r - hard_limit(r, fcs_thresh);
-ov_l = fcs_res_l.onepole_lp(ov_l, fcs_residue_a);
-ov_r = fcs_res_r.onepole_lp(ov_r, fcs_residue_a);
-meter_blk_overshoot_peak = max(meter_blk_overshoot_peak, absmax2(l, r));
-meter_heavy_tick ? (
-  meter_overshoot_now_db = meter_over_db(meter_blk_overshoot_peak, fcs_thresh);
-  meter_over_ceiling_max_db = max(meter_over_ceiling_max_db, meter_overshoot_now_db);
-  meter_blk_overshoot_peak = 0;
-);
-
-l-=ov_l*overshoot_amt;
-r-=ov_r*overshoot_amt;
-
-meter_blk_safety_peak = max(meter_blk_safety_peak, absmax2(l, r));
-meter_heavy_tick ? (
-  meter_safety_now_db = meter_over_db(meter_blk_safety_peak, ceiling);
-  meter_over_ceiling_max_db = max(meter_over_ceiling_max_db, meter_safety_now_db);
-  meter_blk_safety_peak = 0;
-);
-legacy_final_l=hard_limit(l,ceiling);
-legacy_final_r=hard_limit(r,ceiling);
-hybrid_total_spl > 0 ? (
-hybrid_drive=max(cf_out_drive,1);
-hybrid_limit=ceiling/hybrid_drive;
-hybrid_make=hybrid_drive;
-hybrid_raw_l[hybrid_write]=legacy_final_l;
-hybrid_raw_r[hybrid_write]=legacy_final_r;
-hybrid_eventgate[hybrid_write]=0;
-hybrid_worklim[hybrid_write]=hybrid_limit;
-hybrid_makeup[hybrid_write]=hybrid_make;
-  hybrid_out_read=hybrid_write-hybrid_total_spl; hybrid_out_read<0?hybrid_out_read+=hybrid_buf_len;
-  stream_hybrid_mix <= 0.0000001 ? (
-    hybrid_limiter_window_tracked=0;
-    final_section_proc_l=hybrid_raw_l[hybrid_out_read];
-    final_section_proc_r=hybrid_raw_r[hybrid_out_read];
-    hybrid_write+=1; hybrid_write>=hybrid_buf_len?hybrid_write=0;
-    hybrid_clock+=1;
-  ) : (
-hybrid_cand_l=hybrid_shave(legacy_final_l,hybrid_limit,c34);
-hybrid_cand_r=hybrid_shave(legacy_final_r,hybrid_limit,c34);
-hybrid_candidate_l[hybrid_write]=hybrid_cand_l;
-hybrid_candidate_r[hybrid_write]=hybrid_cand_r;
-hybrid_delta_l=hybrid_cand_l-legacy_final_l;
-hybrid_delta_r=hybrid_cand_r-legacy_final_r;
+hybrid_candidate_l[hybrid_write]=hybrid_cand_l;hybrid_candidate_r[hybrid_write]=hybrid_cand_r;
+hybrid_delta_l=hybrid_cand_l-l;hybrid_delta_r=hybrid_cand_r-r;
 hybrid_old_ref=hybrid_refe[hybrid_energy_write];
 hybrid_old_delta=hybrid_deltae[hybrid_energy_write];
 hybrid_ref_sum-=hybrid_old_ref;
 hybrid_delta_sum-=hybrid_old_delta;
-hybrid_new_ref=legacy_final_l*legacy_final_l+legacy_final_r*legacy_final_r;
+hybrid_new_ref=l*l+r*r;
 hybrid_new_delta=hybrid_delta_l*hybrid_delta_l+hybrid_delta_r*hybrid_delta_r;
 hybrid_refe[hybrid_energy_write]=hybrid_new_ref;
 hybrid_deltae[hybrid_energy_write]=hybrid_new_delta;
@@ -4671,10 +4443,9 @@ hybrid_delta_sum+=hybrid_new_delta;
 hybrid_energy_write=(hybrid_energy_write+1)%hybrid_window_spl;
 hybrid_energy_count=min(hybrid_energy_count+1,hybrid_window_spl);
 hybrid_ref_rms=sqrt(max(hybrid_ref_sum,0)/max(2*hybrid_energy_count,1));
-hybrid_ref_rms<db2lin(-60) ? hybrid_burden_target=1 : (
+hybrid_ref_rms<hybrid_quiet_threshold ? hybrid_burden_target=1 : (
   hybrid_ratio=max(hybrid_delta_sum,0)/max(hybrid_ref_sum,0.000000000000000001);
   hybrid_burden_db=hybrid_ratio>0.000000000001?4.342944819032518*log(hybrid_ratio):-120;
-  hybrid_guard_reject=max(c32,c09+0.1);
   hybrid_burden_db<=c09 ? hybrid_burden_target=1 : hybrid_burden_db>=hybrid_guard_reject ? hybrid_burden_target=0 : (
     hybrid_bt=hybrid_smooth01((hybrid_burden_db-c09)/(hybrid_guard_reject-c09));
     hybrid_burden_target=1-hybrid_bt;
@@ -4701,10 +4472,19 @@ hybrid_end_event&&hybrid_event_start_abs>=0 ? (
   hybrid_tonal_gate=hybrid_event_corr>=c13?0:1;
   hybrid_event_accept=hybrid_low_gate*hybrid_high_gate*hybrid_tonal_gate;
   hybrid_duration>hybrid_classifier_spl ? hybrid_event_accept=0;
-  j=0; hybrid_fill=hybrid_event_start_ring;
-  loop(min(hybrid_duration,hybrid_buf_len-1),
+  hybrid_event_accept>0 && early_shaver_crest_weight>0 ? (
+    hybrid_event_peak=0;hybrid_crest_idx=hybrid_event_start_ring;
+    loop(min(hybrid_duration,hybrid_buf_len-1),
+      hybrid_event_peak=max(hybrid_event_peak,absmax2(hybrid_raw_l[hybrid_crest_idx],hybrid_raw_r[hybrid_crest_idx]));
+      hybrid_crest_idx+=1;hybrid_crest_idx>=hybrid_buf_len?hybrid_crest_idx=0;
+    );
+    hybrid_crest_gate=hybrid_smooth01(hybrid_event_peak/max(hybrid_ref_rms,0.000000000001)-2.2);
+    hybrid_event_accept*=1-early_shaver_crest_weight*(1-hybrid_crest_gate);
+  );
+  hybrid_fill=hybrid_event_start_ring;
+  loop(hybrid_event_accept===0 ? 0 : min(hybrid_duration,hybrid_buf_len-1),
     hybrid_eventgate[hybrid_fill]=hybrid_event_accept;
-    hybrid_fill+=1; hybrid_fill>=hybrid_buf_len?hybrid_fill=0; j+=1;
+    hybrid_fill+=1; hybrid_fill>=hybrid_buf_len?hybrid_fill=0;
   );
   hybrid_event_start_abs=-1;
 );
@@ -4716,61 +4496,28 @@ hybrid_class_raw_l=hybrid_raw_l[hybrid_class_read]; hybrid_class_raw_r=hybrid_ra
 hybrid_class_cand_l=hybrid_candidate_l[hybrid_class_read]; hybrid_class_cand_r=hybrid_candidate_r[hybrid_class_read];
 hybrid_class_shaved_l=hybrid_class_raw_l+(hybrid_class_cand_l-hybrid_class_raw_l)*hybrid_accept;
 hybrid_class_shaved_r=hybrid_class_raw_r+(hybrid_class_cand_r-hybrid_class_raw_r)*hybrid_accept;
-hybrid_shaved_l[hybrid_class_read]=hybrid_class_shaved_l; hybrid_shaved_r[hybrid_class_read]=hybrid_class_shaved_r;
-hybrid_class_lim=hybrid_worklim[hybrid_class_read];
-hybrid_det=max(abs(hybrid_class_shaved_l),abs(hybrid_class_shaved_r));
-hybrid_required[hybrid_class_read]=hybrid_det>hybrid_class_lim?hybrid_class_lim/max(hybrid_det,0.000000000001):1;
-hybrid_required_active[hybrid_class_read]=hybrid_required[hybrid_class_read]<1?1:0;
-!hybrid_limiter_window_tracked ? (
-  hybrid_limiter_active_count=0;
-  hd=0; loop(hybrid_limiter_spl+1,
-    hi=hybrid_out_read+hd; hi>=hybrid_buf_len?hi-=hybrid_buf_len;
-    hybrid_limiter_active_count+=hybrid_required_active[hi]?1:0;
-    hd+=1;
-  );
-  hybrid_limiter_window_tracked=1;
-) : (
-  hi=hybrid_out_read-1; hi<0?hi+=hybrid_buf_len;
-  hybrid_required_active[hi]?hybrid_limiter_active_count-=1;
-  hybrid_required_active[hybrid_class_read]?hybrid_limiter_active_count+=1;
-);
-hybrid_target=1;
-hybrid_limiter_spl>0 && hybrid_limiter_active_count>0 ? (
-  hd=0; loop(hybrid_limiter_spl+1,
-    hi=hybrid_out_read+hd; hi>=hybrid_buf_len?hi-=hybrid_buf_len;
-    hreq=hybrid_required[hi]; hu=hd/hybrid_limiter_spl; hs=hu*hu*(3-2*hu);
-    hgain=hreq+(1-hreq)*hs; hybrid_target=min(hybrid_target,hgain); hd+=1;
-  );
-) : hybrid_limiter_spl<=0 ? hybrid_target=hybrid_required[hybrid_out_read];
-hybrid_target<hybrid_gain ? hybrid_gain=hybrid_target : hybrid_gain=hybrid_target+hybrid_limiter_release*(hybrid_gain-hybrid_target);
-hybrid_gain>0.999999999?hybrid_gain=1;
-hybrid_out_l=hybrid_shaved_l[hybrid_out_read]*hybrid_gain*hybrid_makeup[hybrid_out_read];
-hybrid_out_r=hybrid_shaved_r[hybrid_out_read]*hybrid_gain*hybrid_makeup[hybrid_out_read];
-hybrid_delayed_legacy_l=hybrid_raw_l[hybrid_out_read];
-hybrid_delayed_legacy_r=hybrid_raw_r[hybrid_out_read];
-hybrid_mix_now=stream_hybrid_mix;
-hybrid_mix_now <= 0.0000001 ? (
-  final_section_proc_l=hybrid_delayed_legacy_l;
-  final_section_proc_r=hybrid_delayed_legacy_r;
-) : hybrid_mix_now >= 0.9999999 ? (
-  final_section_proc_l=hard_limit(hybrid_out_l,ceiling);
-  final_section_proc_r=hard_limit(hybrid_out_r,ceiling);
-) : (
-  final_section_proc_l=hard_limit(hybrid_delayed_legacy_l+(hybrid_out_l-hybrid_delayed_legacy_l)*hybrid_mix_now,ceiling);
-  final_section_proc_r=hard_limit(hybrid_delayed_legacy_r+(hybrid_out_r-hybrid_delayed_legacy_r)*hybrid_mix_now,ceiling);
-);
-hybrid_write+=1; hybrid_write>=hybrid_buf_len?hybrid_write=0;
-hybrid_clock+=1;
-  );
-) : (
-  final_section_proc_l=legacy_final_l;
-  final_section_proc_r=legacy_final_r;
-);
 
+l=hybrid_class_shaved_l;r=hybrid_class_shaved_r;
+dc_cancel>0 ? (
+ l-=dist_lpf_l.onepole_lp(l-hybrid_class_raw_l,dist_cancel_a)*dc_cancel*0.45;
+ r-=dist_lpf_r.onepole_lp(r-hybrid_class_raw_r,dist_cancel_a)*dc_cancel*0.45;
+);
+tonal.up_process(l,r,hybrid_class_raw_l,hybrid_class_raw_r,1,hybrid_makeup[hybrid_class_read]);
+l=up_out_l*up_drive;r=up_out_r*up_drive;
+final_planner.up_process(l,r,up_ref_l*up_drive,up_ref_r*up_drive,up_prior,1);
+l=up_out_l;r=up_out_r;cp_final_control_gain=up_prior;
+p080===1 ? (l=cf_lp1_l.biquad_run(l);r=cf_lp1_r.biquad_run(r);)
+ : p080>=2 ? (l=cf_lp2_l.biquad_run(cf_lp1_l.biquad_run(l));r=cf_lp2_r.biquad_run(cf_lp1_r.biquad_run(r)););
+deemph_after ? (l=deemph_l.fm_deemph(l,pre_k);r=deemph_r.fm_deemph(r,pre_k););
+l-=fcs_res_l.onepole_lp(l-hard_limit(l,fcs_thresh_setting),fcs_residue_a)*overshoot_amt;
+r-=fcs_res_r.onepole_lp(r-hard_limit(r,fcs_thresh_setting),fcs_residue_a)*overshoot_amt;
+final_section_proc_l=l;final_section_proc_r=r;
+hybrid_write=(hybrid_write+1)%hybrid_buf_len;hybrid_clock+=1;
 delivery_w=delivery_wrpos;
 delivery_buf_l[delivery_w]=final_section_proc_l;
 delivery_buf_r[delivery_w]=final_section_proc_r;
-delivery_required[delivery_w]=1;
+delivery_sample_peak=absmax2(final_section_proc_l,final_section_proc_r);
+delivery_required[delivery_w]=delivery_sample_peak>delivery_target ? delivery_target/delivery_sample_peak : 1;
 delivery_t=delivery_detector_taps-1;
 loop(delivery_detector_taps-1,
   delivery_hist_l[delivery_t]=delivery_hist_l[delivery_t-1];
@@ -4799,7 +4546,10 @@ delivery_sust_counter<=0 ? (
 );
 delivery_sust_smoothed+=delivery_sust_smooth_coeff*(delivery_sust_target-delivery_sust_smoothed);
 
-delivery_peak=absmax2(final_section_proc_l,final_section_proc_r);
+delivery_peak=0;
+!(abs(final_section_proc_l)<=cp_quiet_limit && abs(final_section_proc_r)<=cp_quiet_limit) ? cp_quiet_count=delivery_detector_taps
+ : cp_quiet_count>0 ? cp_quiet_count-=1;
+cp_quiet_count!==0 ? (
 delivery_p=0;
 loop(delivery_detector_phases,
   delivery_sum_l=0; delivery_sum_r=0;
@@ -4812,6 +4562,7 @@ loop(delivery_detector_phases,
   );
   delivery_peak=max(delivery_peak,absmax2(delivery_sum_l,delivery_sum_r));
   delivery_p+=1;
+);
 );
 delivery_req=delivery_peak>delivery_target ? delivery_target/max(delivery_peak,0.000000000001) : 1;
 delivery_det_idx=delivery_w-delivery_detector_delay_spl;
@@ -4840,16 +4591,13 @@ final_section_proc_r=delivery_buf_r[delivery_read]*delivery_gain;
 final_load_counter += 1;
 final_load_counter >= 64 ? (
   final_load_counter = 0;
-  final_hybrid_gain = 1 - stream_hybrid_mix * (1 - hybrid_gain);
-  final_load_gain = clamp(final_threshold_guard_gain * dynamic_clip_gain * pre_tgain * final_hybrid_gain * delivery_gain, 0.000001, 1);
-
   agc_lift_target_db = gate_state < 0.50 && startup_activity >= gate_lin
                      ? stream_agc_lift_target_db
                      : agc_lift_state_db;
   agc_lift_coeff = agc_lift_target_db > agc_lift_state_db ? agc_lift_attack_tick : agc_lift_release_tick;
   agc_lift_state_db = agc_lift_target_db + agc_lift_coeff * (agc_lift_state_db - agc_lift_target_db);
-  final_load_db = max(0, -lin2db(final_load_gain));
-  final_backoff_target_db = clamp((final_load_db - 0.60) * 0.80, 0, 2) * final_backoff_mix;
+  // Public Core has no final-load feedback. Do not use unported native detector signals.
+  final_backoff_target_db = 0;
   final_backoff_coeff = final_backoff_target_db > final_backoff_db ? final_backoff_attack_tick : final_backoff_release_tick;
   final_backoff_db = final_backoff_target_db + final_backoff_coeff * (final_backoff_db - final_backoff_target_db);
   final_foundation_burden = clamp(final_backoff_db / 0.60, 0, 1);
@@ -4861,87 +4609,17 @@ final_load_counter >= 64 ? (
 delivery_required[delivery_read]=1;
 delivery_wrpos+=1; delivery_wrpos>=delivery_buf_len ? delivery_wrpos=0;
 
-meter_final_safety_post = absmax2(final_section_proc_l, final_section_proc_r);
-meter_blk_safety_pre = max(meter_blk_safety_pre, meter_final_safety_pre);
-meter_blk_safety_post = max(meter_blk_safety_post, meter_final_safety_post);
-meter_heavy_tick ? (
-  meter_final_safety_now_db = max(0, meter_to_db(meter_blk_safety_pre) - meter_to_db(meter_blk_safety_post));
-  meter_note_activity(7, meter_final_safety_now_db);
-  meter_blk_safety_pre = meter_blk_safety_post = 0;
-);
-
-final_ref_l = final_delta_ref_pre_l;
-final_ref_r = final_delta_ref_pre_r;
-effective_final_lookahead > 0 ? (
-  dfrdpos = diag_final_wrpos - effective_final_lookahead;
-  dfrdpos < 0 ? dfrdpos += diag_final_buf_len;
-  final_ref_l = diag_final_l[dfrdpos];
-  final_ref_r = diag_final_r[dfrdpos];
-  diag_final_l[diag_final_wrpos] = final_delta_ref_pre_l;
-  diag_final_r[diag_final_wrpos] = final_delta_ref_pre_r;
-  diag_final_wrpos += 1;
-  diag_final_wrpos >= diag_final_buf_len ? diag_final_wrpos = 0;
-);
-
-final_section_mode === 1 ? (
-  diag_l = final_section_proc_l;
-  diag_r = final_section_proc_r;
-  diag_active = 1;
-) : final_section_mode === 2 ? (
-  diag_l = final_section_proc_l - final_ref_l;
-  diag_r = final_section_proc_r - final_ref_r;
-  diag_active = 1;
-);
-
-final_section_mode === 3 ? (
-  normal_out_l = final_section_in_l;
-  normal_out_r = final_section_in_r;
-) : (
-  normal_out_l = final_section_proc_l;
-  normal_out_r = final_section_proc_r;
-
-  normal_out_l = hard_limit(normal_out_l, ceiling);
-  normal_out_r = hard_limit(normal_out_r, ceiling);
-);
-
-meter_out_peak_l = max(meter_out_peak_l, abs(normal_out_l));
-meter_out_peak_r = max(meter_out_peak_r, abs(normal_out_r));
-meter_out_mid = (normal_out_l + normal_out_r) * 0.5;
-meter_out_side = (normal_out_l - normal_out_r) * 0.5;
-meter_out_mid_peak = max(meter_out_mid_peak, abs(meter_out_mid));
-meter_out_side_peak = max(meter_out_side_peak, abs(meter_out_side));
-
-meter_refresh_count += 1;
-meter_refresh_count >= 8192 ? (
-  refresh_meter_readout();
-  meter_refresh_count = 0;
-);
-
-diag_active ? (
-  mode_comp_in_l = diag_l;
-  mode_comp_in_r = diag_r;
-) : (
-  mode_comp_in_l = normal_out_l;
-  mode_comp_in_r = normal_out_r;
-);
-
-!diag_active && final_section_mode!==3 ? (mode_comp_in_l=hard_limit(mode_comp_in_l,cp_delivery_ceiling);mode_comp_in_r=hard_limit(mode_comp_in_r,cp_delivery_ceiling););
-mode_comp_buf_lpos=mode_comp_wrpos;
-mode_comp_l[mode_comp_buf_lpos]=mode_comp_in_l;mode_comp_r[mode_comp_buf_lpos]=mode_comp_in_r;
-mode_comp_read=(mode_comp_buf_lpos+mode_comp_buf_len-mode_comp_delay_spl)%mode_comp_buf_len;
-spl0=mode_comp_l[mode_comp_read];spl1=mode_comp_r[mode_comp_read];
-cp_comp_fade>0 ? (
- cp_comp_x=1-cp_comp_fade/128;cp_comp_read=(mode_comp_buf_lpos+mode_comp_buf_len-cp_comp_old)%mode_comp_buf_len;
- spl0=mode_comp_l[cp_comp_read]+(spl0-mode_comp_l[cp_comp_read])*cp_comp_x;
- spl1=mode_comp_r[cp_comp_read]+(spl1-mode_comp_r[cp_comp_read])*cp_comp_x;
- cp_comp_fade-=1;
-);
-mode_comp_wrpos=(mode_comp_wrpos+1)%mode_comp_buf_len;
+normal_out_l = hard_limit(final_section_proc_l, ceiling);
+normal_out_r = hard_limit(final_section_proc_r, ceiling);
+spl0 = hard_limit(normal_out_l, cp_delivery_ceiling);
+spl1 = hard_limit(normal_out_r, cp_delivery_ceiling);
 
 gui_peak_in_l_sample = max(gui_peak_in_l_sample, abs(agc_section_in_l));
 gui_peak_in_r_sample = max(gui_peak_in_r_sample, abs(agc_section_in_r));
 gui_peak_out_l_sample = max(gui_peak_out_l_sample, abs(spl0));
 gui_peak_out_r_sample = max(gui_peak_out_r_sample, abs(spl1));
+
+); // supported-rate processing; otherwise preserve dry input
 
 @serialize
 cp_state_reading=file_avail(0)>=0;

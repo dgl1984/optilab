@@ -4,31 +4,6 @@
 #include <cmath>
 #include <stdexcept>
 
-void OptiLabCorePipeline::MonitorState::set(Section section, SectionMode mode) noexcept {
-    const auto index = static_cast<std::size_t>(section);
-    if (index >= sections.size()) return;
-    // Final is already the end of the chain, so its useful diagnostic is Delta.
-    if (section == Section::Final && mode == SectionMode::Testpoint) {
-        mode = SectionMode::Delta;
-    }
-    if (mode == SectionMode::Testpoint || mode == SectionMode::Delta) {
-        for (auto& current : sections) {
-            if (current == SectionMode::Testpoint || current == SectionMode::Delta) {
-                current = SectionMode::Active;
-            }
-        }
-    }
-    sections[index] = mode;
-}
-
-OptiLabCorePipeline::SectionMode OptiLabCorePipeline::MonitorState::get(Section section) const noexcept {
-    const auto index = static_cast<std::size_t>(section);
-    if (index >= sections.size()) return SectionMode::Active;
-    const auto mode = sections[index];
-    return section == Section::Final && mode == SectionMode::Testpoint
-        ? SectionMode::Delta : mode;
-}
-
 int OptiLabCorePipeline::presetIndex(Preset preset) noexcept {
     return optilab_parameters::profileIndex(preset);
 }
@@ -53,19 +28,17 @@ void OptiLabCorePipeline::reset() {
 
 void OptiLabCorePipeline::setParameters(const Parameters& parameters) {
     parameters_ = parameters;
-    parameters_.monitor.set(
-        Section::Final, parameters_.monitor.get(Section::Final));
     applyParameters();
 }
 
 void OptiLabCorePipeline::setPreparedParameters(Preset preset, const OptiLabCoreEngine::ParameterValues& values, double p002) noexcept {
+    const auto* factory = optilab_parameters::findProfile(preset);
+    if (!factory || !std::isfinite(p002)) return;
+    p002 = std::clamp(p002, -18.0, 18.0);
+    if (!translatedFoundation_->setPreparedParameters(factory->mode, values, p002, presetIndex(preset))) return;
     parameters_.preset = preset;
     parameters_.p002 = p002;
     for (auto& [key, value] : parameters_.parameterOverrides) {
-        const auto it = values.find(key);
-        if (it != values.end()) value = it->second;
-    }
-    for (auto& [key, value] : parameters_.internalOverrides) {
         const auto it = values.find(key);
         if (it != values.end()) value = it->second;
     }
@@ -73,59 +46,6 @@ void OptiLabCorePipeline::setPreparedParameters(Preset preset, const OptiLabCore
         it->second = p002;
     if (auto it = parameters_.parameterOverrides.find("p001"); it != parameters_.parameterOverrides.end())
         it->second = presetIndex(preset);
-    const auto* factory = optilab_parameters::findProfile(preset);
-    if (!factory) return;
-    translatedFoundation_->setPreparedParameters(factory->mode, values, p002, presetIndex(preset));
-}
-
-void OptiLabCorePipeline::setParameterValue(std::string_view key, double value) {
-    if (key == "p001") {
-        parameters_.parameterOverrides.clear();
-        parameters_.parameterOverrides.emplace(std::string(key), value);
-        const auto factoryMode = SectionMode::Active;
-        parameters_.monitor.sections.fill(factoryMode);
-        applyParameters();
-    } else {
-        const auto existing = parameters_.parameterOverrides.find(key);
-        if (existing == parameters_.parameterOverrides.end()) {
-            parameters_.parameterOverrides.emplace(std::string(key), value);
-        } else {
-            existing->second = value;
-        }
-        translatedFoundation_->setParameterValue(key, value);
-    }
-}
-
-bool OptiLabCorePipeline::setParameterValueRealtime(
-    std::string_view key, double value) noexcept {
-    if (!setParameterValueRealtimeDeferred(key, value)) return false;
-    commitRealtimeParameterChanges();
-    return true;
-}
-
-bool OptiLabCorePipeline::setParameterValueRealtimeDeferred(
-    std::string_view key, double value) noexcept {
-    if (key == "p001" || !std::isfinite(value)) return false;
-    const auto existing = parameters_.parameterOverrides.find(key);
-    if (existing == parameters_.parameterOverrides.end()) return false;
-    if (!translatedFoundation_->setParameterValueRealtimeDeferred(key, value)) return false;
-    existing->second = value;
-    return true;
-}
-
-void OptiLabCorePipeline::commitRealtimeParameterChanges() noexcept {
-    translatedFoundation_->commitRealtimeParameterChanges();
-}
-
-void OptiLabCorePipeline::setMonitorState(const MonitorState& monitor) noexcept {
-    parameters_.monitor = monitor;
-    parameters_.monitor.set(
-        Section::Final, parameters_.monitor.get(Section::Final));
-    applyMonitorRouting();
-}
-
-bool OptiLabCorePipeline::auxTapEnabled() const noexcept {
-    return translatedFoundation_->auxTapEnabled();
 }
 
 std::size_t OptiLabCorePipeline::latencySamples() const noexcept {
@@ -152,23 +72,13 @@ std::pair<float, float> OptiLabCorePipeline::processSample(float left, float rig
     return translatedFoundation_->processSample(left, right);
 }
 
+std::size_t OptiLabCorePipeline::boundaryLatency(int boundary) const noexcept {
+    return translatedFoundation_->boundaryLatency(boundary);
+}
+
 std::pair<float, float> OptiLabCorePipeline::processSampleAnalyzed(
     float left, float right, OptiLabAnalysisFrame& analysis) {
     return translatedFoundation_->processSampleAnalyzed(left, right, analysis);
-}
-
-void OptiLabCorePipeline::processInterleaved(
-    float* samples,
-    std::size_t frames,
-    std::size_t channels
-) {
-    if (samples == nullptr || channels == 0) {
-        return;
-    }
-    if (channels > 2) {
-        throw std::invalid_argument("Core currently supports mono or stereo audio");
-    }
-    translatedFoundation_->processInterleaved(samples, frames, channels);
 }
 
 void OptiLabCorePipeline::applyParameters() {
@@ -194,8 +104,6 @@ void OptiLabCorePipeline::applyParameters() {
         if (OptiLabCoreEngine::isCoreInternalKey(key)) foundation.internalOverrides[key] = value;
         else foundation.overrides[key] = value;
     }
-    for (const auto& [key, value] : parameters_.internalOverrides)
-        foundation.internalOverrides[key] = value;
     foundation.overrides["p001"] = optilab_parameters::findProfile(parameters_.preset)
         ? static_cast<double>(presetIndex(parameters_.preset))
         : static_cast<double>(presetIndex(Preset::StreamPolish));
@@ -205,56 +113,10 @@ void OptiLabCorePipeline::applyParameters() {
     if (parameters_.overrideInputTrim) {
         foundation.overrides["p002"] = parameters_.p002;
     }
-    for (std::size_t index = 0; index < foundation.sectionBypass.size(); ++index) {
-        foundation.sectionBypass[index] =
-            parameters_.monitor.sections[index] == SectionMode::Bypassed;
-    }
+    // Core always processes the full chain. The analysis renderer observes
+    // stage boundaries without changing the routing or exposing extra controls.
     translatedFoundation_->setParameters(foundation);
-    applyMonitorRouting();
-}
-
-void OptiLabCorePipeline::applyMonitorRouting() noexcept {
-    for (std::size_t index = 0; index < parameters_.monitor.sections.size(); ++index) {
-        translatedFoundation_->setSectionBypass(
-            index, parameters_.monitor.sections[index] == SectionMode::Bypassed);
-    }
-    OptiLabCoreEngine::OutputTap tap = OptiLabCoreEngine::OutputTap::FullChain;
-    for (std::size_t index = 0; index < parameters_.monitor.sections.size(); ++index) {
-        const auto mode = parameters_.monitor.sections[index];
-        if (mode != SectionMode::Testpoint && mode != SectionMode::Delta) continue;
-        const bool delta = mode == SectionMode::Delta;
-        if (index == static_cast<std::size_t>(Section::Input)) {
-            tap = delta ? OptiLabCoreEngine::OutputTap::InputDelta : OptiLabCoreEngine::OutputTap::InputTestpoint;
-        } else if (index == static_cast<std::size_t>(Section::Agc)) {
-            tap = delta ? OptiLabCoreEngine::OutputTap::AgcDelta : OptiLabCoreEngine::OutputTap::AgcTestpoint;
-        } else if (index == static_cast<std::size_t>(Section::Bass)) {
-            tap = delta ? OptiLabCoreEngine::OutputTap::BassDelta : OptiLabCoreEngine::OutputTap::BassTestpoint;
-        } else if (index == static_cast<std::size_t>(Section::Density)) {
-            tap = delta ? OptiLabCoreEngine::OutputTap::DensityDelta : OptiLabCoreEngine::OutputTap::DensityTestpoint;
-        } else if (index == static_cast<std::size_t>(Section::StereoFm)) {
-            tap = delta ? OptiLabCoreEngine::OutputTap::StereoDelta : OptiLabCoreEngine::OutputTap::StereoTestpoint;
-        } else if (delta) {
-            tap = OptiLabCoreEngine::OutputTap::FinalDelta;
-        }
-        break;
-    }
-    if (tap == OptiLabCoreEngine::OutputTap::FullChain && parameters_.testpoint == Testpoint::Input) {
-        tap = OptiLabCoreEngine::OutputTap::InputTestpoint;
-    } else if (tap == OptiLabCoreEngine::OutputTap::FullChain && parameters_.testpoint == Testpoint::Agc) {
-        tap = OptiLabCoreEngine::OutputTap::AgcTestpoint;
-    } else if (tap == OptiLabCoreEngine::OutputTap::FullChain && parameters_.testpoint == Testpoint::Bass) {
-        tap = OptiLabCoreEngine::OutputTap::BassTestpoint;
-    } else if (tap == OptiLabCoreEngine::OutputTap::FullChain && parameters_.testpoint == Testpoint::Density) {
-        tap = OptiLabCoreEngine::OutputTap::DensityTestpoint;
-    } else if (tap == OptiLabCoreEngine::OutputTap::FullChain && parameters_.testpoint == Testpoint::Stereo) {
-        tap = OptiLabCoreEngine::OutputTap::StereoTestpoint;
-    } else if (tap == OptiLabCoreEngine::OutputTap::FullChain && parameters_.testpoint == Testpoint::FinalDelta) {
-        tap = OptiLabCoreEngine::OutputTap::FinalDelta;
-    }
-    translatedFoundation_->setOutputTap(tap);
-}
-
-std::pair<float, float> OptiLabCorePipeline::processSampleRouted(double left, double right,
-    double auxLeft, double auxRight, AuxFrame& aux, OptiLabAnalysisFrame* analysis) {
-    return translatedFoundation_->processSampleRouted(left, right, auxLeft, auxRight, aux, analysis);
+    for (std::size_t index = 0; index < foundation.sectionBypass.size(); ++index)
+        translatedFoundation_->setSectionBypass(index, false);
+    translatedFoundation_->setOutputTap(OptiLabCoreEngine::OutputTap::FullChain);
 }

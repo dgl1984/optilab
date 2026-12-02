@@ -19,9 +19,6 @@ OP_INTERNAL(int, c14, 1, "c14", true, Hook::None, profileDefaults(1))
 OP_INTERNAL(double, c36, 92.0, "c36", false, Hook::None, profileDefaults(92))
 OP_INTERNAL(double, c05, 200.0, "c05", false, Hook::None, profileDefaults(200))
 OP_INTERNAL(double, c19, 50.0, "c19", false, Hook::None, profileDefaults(50))
-OP_INTERNAL(double, c25, 0.0, "c25", false, Hook::None, profileDefaults(0, {{CoreMode::PodcastLeveler, 0.36}, {CoreMode::StreamPolish, 0.54}, {CoreMode::SmoothLimiter, 0.73}, {CoreMode::StreamUpper, 0.54}, {CoreMode::SmoothUpper, 1.5}}))
-OP_INTERNAL(double, c02, 0.8, "c02", false, Hook::None, profileDefaults(0.8, {{CoreMode::StreamUpper, 0.1}}))
-OP_INTERNAL(double, c30, 45.0, "c30", false, Hook::None, profileDefaults(45, {{CoreMode::StreamUpper, 35}}))
 OP_INTERNAL(double, c11, 100.0, "c11", false, Hook::None, profileDefaults(100))
 OP_INTERNAL(double, c34, 6.0, "c34", false, Hook::None, profileDefaults(6))
 OP_INTERNAL(double, c07, 2.0, "c07", false, Hook::None, profileDefaults(2))
@@ -31,7 +28,29 @@ OP_INTERNAL(double, c28, 8.0, "c28", false, Hook::None, profileDefaults(8))
 OP_INTERNAL(double, c09, -20.0, "c09", false, Hook::None, profileDefaults(-20))
 OP_INTERNAL(double, c32, -16.0, "c32", false, Hook::None, profileDefaults(-16))
 OP_INTERNAL(double, c13, 0.970, "c13", false, Hook::None, profileDefaults(0.970))
-OP_INTERNAL(int, c24, 0, "c24", true, Hook::None, profileDefaults(0))
-OP_INTERNAL(int, c18, 0, "c18", true, Hook::None, profileDefaults(0))
 OP_INTERNAL(int, c20, 0, "c20", true, Hook::None, profileDefaults(0))
 OP_INTERNAL(int, c23, 2, "c23", true, Hook::None, profileDefaults(2))
+
+// Density threshold reduction (dB), low-band relief (dB), event release scale.
+OP_INTERNAL(double, c37, 0.0, "c37", false, Hook::None, profileDefaults(0))
+OP_INTERNAL(double, c38, 0.0, "c38", false, Hook::None, profileDefaults(0))
+OP_INTERNAL(double, c39, 1.0, "c39", false, Hook::None, profileDefaults(1))
+
+// Early Stream peak-shaver headroom compensation (dB); default neutral.
+OP_INTERNAL(double, c40, 0.0, "c40", false, Hook::None, profileDefaults(0))
+
+// Approved Stream 80% anchor blend weight (private tuning; derived from
+// Auto-Adapt, never exposed or serialized). 0 keeps the released Stream
+// behavior on every affected cell; 1 is the approved 80% anchor state: the
+// existing Density compressor cells run 4x slower, the existing event
+// branch is driven serially from the compressor output, the existing event
+// shaver deepens from 35% to 75%, and the musical release is decoupled from
+// the Density threshold drive. No new stages, banks or lookahead.
+OP_INTERNAL(double, c41, 0.0, "c41", false, Hook::None, profileDefaults(0))
+
+// Approved Stream anchor peak-control weight (private tuning). Carries the
+// shaver/branch character (event shaver depth, serial event source, shaver
+// acceptance and guard thresholds, limiter-fork mix). It completes before
+// c41 so the anchor's density reduction establishes while the slower cell
+// timing and upstream makeup are still converging on the anchor.
+OP_INTERNAL(double, c42, 0.0, "c42", false, Hook::None, profileDefaults(0))

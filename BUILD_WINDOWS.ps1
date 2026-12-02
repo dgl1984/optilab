@@ -1,14 +1,18 @@
 param(
     [switch]$Incremental,
+    [switch]$Clean,
     [switch]$RequireMaintainerTests
 )
 Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop
 Import-Module Microsoft.PowerShell.Archive -ErrorAction Stop
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+if ($Clean) { $Incremental = $false }
 $Root = [IO.Path]::GetFullPath($PSScriptRoot)
 $Log = Join-Path $Root 'BUILD_WINDOWS_LOG.txt'
-$Dist = Join-Path $Root 'dist'
+$Dist = Join-Path $Root 'dist-native'
+$EngineFlag = '-UOPTILAB_EXPERIMENTAL_UNIFIED_FINAL'
+$ExtraTargets = @('optilab-delivery-audit','optilab-foobar-engine-regression','optilab-experimental-hybrid-controls','optilab-experimental-planner-timing','optilab-foobar-engine-recipe')
 $x64 = Join-Path $Root 'build-windows-x64'
 $x86 = Join-Path $Root 'build-windows-x86'
 $cmakeText = Get-Content -Raw -LiteralPath (Join-Path $Root 'native\CMakeLists.txt')
@@ -36,6 +40,8 @@ function Run([string]$label,[string]$exe,[string[]]$commandArguments) {
 try {
     Step 'OptiLab Core next-release validation'
     Write-Host "Source: $Root"
+    Write-Host "Engine: native 1.7 (single implementation)"
+    if (Test-Path -LiteralPath $Dist) { Remove-Item -LiteralPath $Dist -Recurse -Force }
     $cmake=(Get-Command cmake -ErrorAction Stop).Source
     $ctest=(Get-Command ctest -ErrorAction Stop).Source
     $MaintainerPresent = Test-Path -LiteralPath (Join-Path $Root 'maintainer\CoreRegression.cpp')
@@ -55,78 +61,54 @@ try {
         ForEach-Object { $_.LastWriteTimeUtc = $now }
 
     if (-not $Incremental -and (Test-Path $x64)) { Remove-Item -Recurse -Force $x64 }
-    Run 'Configure x64 Release' $cmake @('-S',(Join-Path $Root 'native'),'-B',$x64,'-G','Visual Studio 17 2022','-A','x64','-DOPTILAB_BUILD_JUCE_PLUGINS=ON','-DOPTILAB_BUILD_WINAMP=OFF','-DOPTILAB_BUILD_FOOBAR2000=ON','-DBUILD_TESTING=ON',('-DOPTILAB_REQUIRE_MAINTAINER_TESTS=' + $(if ($RequireMaintainerTests) { 'ON' } else { 'OFF' })))
-    Run 'Build x64 formats and public tests' $cmake @('--build',$x64,'--config','Release','--target','OptiLabCoreJuce_VST3','OptiLabCoreJuce_CLAP','optilab-foobar2000','optilab-core-cli','optilab-core-public-regression','optilab-wav-file-test','optilab-winamp-pcm-test','optilab-core-behavior-regression','optilab-winamp-delivery-test','optilab-winamp-wrapper-test','optilab-juce-wrapper-test','--','/m')
+    Run 'Configure x64 Release' $cmake @('-S',(Join-Path $Root 'native'),'-B',$x64,'-G','Visual Studio 17 2022','-A','x64','-DOPTILAB_BUILD_JUCE_PLUGINS=ON','-DOPTILAB_BUILD_WINAMP=OFF','-DOPTILAB_BUILD_FOOBAR2000=ON','-DBUILD_TESTING=ON',$EngineFlag,('-DOPTILAB_REQUIRE_MAINTAINER_TESTS=' + $(if ($RequireMaintainerTests) { 'ON' } else { 'OFF' })))
+    Run 'Build x64 formats and public tests' $cmake (@('--build',$x64,'--config','Release','--target','OptiLabCoreJuce_VST3','OptiLabCoreJuce_CLAP','optilab-foobar2000','optilab-core-cli','optilab-core-public-regression','optilab-wav-file-test','optilab-winamp-pcm-test','optilab-core-behavior-regression','optilab-winamp-delivery-test','optilab-winamp-wrapper-test','optilab-juce-wrapper-test') + $ExtraTargets + @('--','/m'))
     if ($MaintainerPresent) {
         Run 'Build x64 maintainer validation' $cmake @('--build',$x64,'--config','Release','--target','optilab-core-regression','--','/m')
     }
     Run 'Run x64 validation' $ctest @('--test-dir',$x64,'-C','Release','--output-on-failure')
 
     if (-not $Incremental -and (Test-Path $x86)) { Remove-Item -Recurse -Force $x86 }
-    Run 'Configure Win32 Release' $cmake @('-S',(Join-Path $Root 'native'),'-B',$x86,'-G','Visual Studio 17 2022','-A','Win32','-DOPTILAB_BUILD_JUCE_PLUGINS=OFF','-DOPTILAB_BUILD_WINAMP=ON','-DOPTILAB_BUILD_FOOBAR2000=ON','-DBUILD_TESTING=ON',('-DOPTILAB_REQUIRE_MAINTAINER_TESTS=' + $(if ($RequireMaintainerTests) { 'ON' } else { 'OFF' })))
-    Run 'Build Winamp, Win32 foobar2000, and public tests' $cmake @('--build',$x86,'--config','Release','--target','optilab-winamp-dsp','optilab-foobar2000','optilab-core-cli','optilab-core-public-regression','optilab-wav-file-test','optilab-winamp-pcm-test','optilab-core-behavior-regression','optilab-winamp-delivery-test','optilab-winamp-wrapper-test','--','/m')
+    Run 'Configure Win32 Release' $cmake @('-S',(Join-Path $Root 'native'),'-B',$x86,'-G','Visual Studio 17 2022','-A','Win32','-DOPTILAB_BUILD_JUCE_PLUGINS=OFF','-DOPTILAB_BUILD_WINAMP=ON','-DOPTILAB_BUILD_FOOBAR2000=ON','-DBUILD_TESTING=ON',$EngineFlag,('-DOPTILAB_REQUIRE_MAINTAINER_TESTS=' + $(if ($RequireMaintainerTests) { 'ON' } else { 'OFF' })))
+    Run 'Build Winamp, Win32 foobar2000, and public tests' $cmake (@('--build',$x86,'--config','Release','--target','optilab-winamp-dsp','optilab-foobar2000','optilab-core-cli','optilab-core-public-regression','optilab-wav-file-test','optilab-winamp-pcm-test','optilab-core-behavior-regression','optilab-winamp-delivery-test','optilab-winamp-wrapper-test') + $ExtraTargets + @('--','/m'))
     if ($MaintainerPresent) {
         Run 'Build Win32 maintainer validation' $cmake @('--build',$x86,'--config','Release','--target','optilab-core-regression','--','/m')
     }
     Run 'Run Win32 validation' $ctest @('--test-dir',$x86,'-C','Release','--output-on-failure')
 
-    Run 'Validate JSFX companion' (Get-Command powershell.exe -ErrorAction Stop).Source @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $Root 'scripts\validate-jsfx.ps1'))
-
-    Step 'Stage release artifacts'
-    if (Test-Path $Dist) { Remove-Item -Recurse -Force $Dist }
-    New-Item -ItemType Directory -Force -Path $Dist | Out-Null
-    $vst = Get-ChildItem -Path $x64 -Recurse -Directory -Filter 'OptiLab Core.vst3' | Select-Object -First 1
-    $clap = Get-ChildItem -Path $x64 -Recurse -File -Filter 'OptiLab Core.clap' | Select-Object -First 1
-    $foo = Get-ChildItem -Path $x64 -Recurse -File -Filter 'foo_optilab_core.dll' | Select-Object -First 1
-    $winamp = Get-ChildItem -Path $x86 -Recurse -File -Filter 'dsp_optilab_core.dll' | Select-Object -First 1
-    if (-not $vst -or -not $clap -or -not $foo -or -not $winamp) { throw 'One or more release format artifacts were not found.' }
-    Copy-Item $vst.FullName (Join-Path $Dist 'OptiLab Core.vst3') -Recurse
-    Copy-Item $clap.FullName (Join-Path $Dist 'OptiLab Core.clap')
-    Copy-Item $winamp.FullName (Join-Path $Dist 'dsp_optilab_core.dll')
-    Copy-Item (Join-Path $Root 'README.md') $Dist
-    Copy-Item (Join-Path $Root 'RELEASE_NOTES.md') $Dist
-    Copy-Item (Join-Path $Root 'RELEASING.md') $Dist
-    Copy-Item (Join-Path $Root 'CHANGELOG.md') $Dist
-    Copy-Item (Join-Path $Root 'Effects') (Join-Path $Dist 'Effects') -Recurse
-    Copy-Item (Join-Path $Root 'docs') (Join-Path $Dist 'docs') -Recurse
-    Copy-Item (Join-Path $Root 'LICENSE') $Dist
-    Copy-Item (Join-Path $Root 'NOTICE') $Dist
-    Copy-Item (Join-Path $Root 'Licenses') (Join-Path $Dist 'Licenses') -Recurse
-    Step 'Package dual-bitness foobar2000 component'
-    & (Join-Path $Root 'scripts\package-foobar2000.ps1') -BuildDirectoryX64 $x64 -BuildDirectoryWin32 $x86 -Configuration 'Release' -OutputDirectory $Dist
-    foreach ($required in @('OptiLab Core.vst3','OptiLab Core.clap','dsp_optilab_core.dll',("foo_optilab_core-{0}.fb2k-component" -f $Version),'README.md','RELEASE_NOTES.md','CHANGELOG.md','Effects\optilab_core.jsfx','docs','LICENSE','NOTICE','Licenses')) {
-        if (-not (Test-Path -LiteralPath (Join-Path $Dist $required))) { throw "Missing release payload: $required" }
+    Step 'Stage native development artifacts (JSFX excluded)'
+    $Stage = Join-Path $Root 'dist-native-staging'
+    if (Test-Path -LiteralPath $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $Stage | Out-Null
+    $vst = Join-Path $x64 'OptiLabCoreJuce_artefacts\Release\VST3\OptiLab Core.vst3'
+    $clap = Join-Path $x64 'OptiLabCoreJuce_artefacts\Release\CLAP\OptiLab Core.clap'
+    $winamp = Join-Path $x86 'Release\dsp_optilab_core.dll'
+    foreach ($file in @((Join-Path $vst 'Contents\x86_64-win\OptiLab Core.vst3'),$clap,$winamp)) {
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing native artifact: $file" }
     }
-    $jsfxResult=Get-Content -LiteralPath (Join-Path $Root 'build-jsfx-validation\JSFX_VALIDATION.json') -Raw | ConvertFrom-Json
-    $stagedJsfxHash=(Get-FileHash -LiteralPath (Join-Path $Dist 'Effects\optilab_core.jsfx') -Algorithm SHA256).Hash.ToLowerInvariant()
-    if($jsfxResult.status -ne 'passed' -or $stagedJsfxHash -ne $jsfxResult.jsfxSha256){throw 'Staged JSFX does not match the passing regression result'}
-    $hashLines = New-Object System.Collections.Generic.List[string]
-    Get-ChildItem $Dist -Recurse -File | Sort-Object FullName | ForEach-Object {
-        if ($_.Name -ne 'SHA256SUMS.txt') {
-            $rel = $_.FullName.Substring($Dist.Length + 1).Replace('\','/')
-            $hashLines.Add(("{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(),$rel))
-        }
+    foreach ($build in @($x64,$x86)) {
+        if (-not (Select-String -LiteralPath (Join-Path $build 'CMakeCache.txt') -Pattern '^OPTILAB_NATIVE_ENGINE_REVISION:INTERNAL=1\.7$' -Quiet)) { throw "Wrong engine configuration in $build" }
     }
-    $hashLines | Set-Content -Encoding ASCII (Join-Path $Dist 'SHA256SUMS.txt')
+    Copy-Item -LiteralPath $vst -Destination $Stage -Recurse
+    Copy-Item -LiteralPath $clap,$winamp -Destination $Stage
+    Copy-Item -LiteralPath (Join-Path $Root 'LICENSE'),(Join-Path $Root 'NOTICE'),(Join-Path $Root 'NATIVE_BUILD_README.md'),(Join-Path $Root 'CHANGELOG.md'),(Join-Path $Root 'RELEASE_NOTES.md'),(Join-Path $Root 'README.md'),(Join-Path $Root 'TESTING.md'),(Join-Path $Root 'RELEASING.md') -Destination $Stage
+    Copy-Item -LiteralPath (Join-Path $Root 'Licenses'),(Join-Path $Root 'docs') -Destination $Stage -Recurse
+    $Juce = Join-Path $Root 'native\third_party\JUCE'
+    Copy-Item -LiteralPath (Join-Path $Juce 'LICENSE.md') -Destination (Join-Path $Stage 'Licenses\JUCE_LICENSE.md')
+    Copy-Item -LiteralPath (Join-Path $Juce 'modules\juce_audio_processors_headless\format_types\VST3_SDK\LICENSE.txt') -Destination (Join-Path $Stage 'Licenses\VST3_SDK_LICENSE.txt')
+    & (Join-Path $Root 'scripts\package-foobar2000.ps1') -BuildDirectoryX64 $x64 -BuildDirectoryWin32 $x86 -Configuration 'Release' -OutputDirectory $Stage
+    if (-not (Test-Path -LiteralPath (Join-Path $Stage ("foo_optilab_core-{0}.fb2k-component" -f $Version)))) { throw 'Missing foobar package' }
+    @('OptiLab Core 1.7 native development checkpoint','Single native 1.7 engine','x64 and Win32 native CTest suites passed','JSFX post-port host/release acceptance pending; omitted','Nothing installed automatically') | Set-Content -LiteralPath (Join-Path $Stage 'BUILD_STATUS.txt') -Encoding ASCII
+    $hashLines = Get-ChildItem -LiteralPath $Stage -Recurse -File | Sort-Object FullName | ForEach-Object {
+        $rel = $_.FullName.Substring($Stage.Length + 1).Replace('\','/')
+        "{0}  {1}" -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(),$rel
+    }
+    $hashLines | Set-Content -Encoding ASCII -LiteralPath (Join-Path $Stage 'SHA256SUMS.txt')
+    Move-Item -LiteralPath $Stage -Destination $Dist
+    Write-Host '=== PASS: NATIVE DEVELOPMENT BUILD ==='
+    Write-Host "Native artifacts: $Dist"
+    return
 
-    Step 'Create unified Windows release archive'
-    $archiveTemp = Join-Path $Root ("OptiLab-Core-{0}-Windows.zip" -f $Version)
-    $archiveFinal = Join-Path $Dist ("OptiLab-Core-{0}-Windows.zip" -f $Version)
-    $archiveHashFile = Join-Path $Dist ("OptiLab-Core-{0}-Windows-SHA256.txt" -f $Version)
-    Remove-Item -LiteralPath $archiveTemp,$archiveFinal,$archiveHashFile -Force -ErrorAction SilentlyContinue
-    Compress-Archive -Path (Join-Path $Dist '*') -DestinationPath $archiveTemp -CompressionLevel Optimal
-    Move-Item -LiteralPath $archiveTemp -Destination $archiveFinal
-    $archiveHash = (Get-FileHash -LiteralPath $archiveFinal -Algorithm SHA256).Hash.ToLowerInvariant()
-    ("{0}  {1}" -f $archiveHash,[IO.Path]::GetFileName($archiveFinal)) | Set-Content -Encoding ASCII $archiveHashFile
-
-    Step 'Stage public source archive'
-    & (Join-Path $Root 'scripts\package-public-source.ps1') -OutputDirectory (Join-Path $Root 'dist-source')
-
-    Write-Host '=== PASS ==='
-    Write-Host "Release candidate: $Dist"
-    Write-Host ("Public source: " + (Join-Path $Root 'dist-source'))
-    Write-Host "Build log: $Log"
-    Write-Host 'Nothing was installed automatically.'
 }
 catch {
     Write-Host "=== FAIL ==="

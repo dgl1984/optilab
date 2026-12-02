@@ -2,7 +2,7 @@
 
 - native/core/: shared Core coordinator.
 - native/engine/: internal processing engine used by Core.
-- native/plugins/juce/: VST3/CLAP processor and editor.
+- native/plugins/juce/: AU/VST3/CLAP processor and editor.
 - native/plugins/winamp/: Winamp-compatible adapter.
 - native/plugins/foobar2000/: foobar2000 adapter.
 - native/tools/cli/: WAV processing command-line tool.
@@ -13,4 +13,4 @@
 - Licenses/: dependency notices.
 - maintainer/: optional fixture-dependent review regressions and scripts, excluded from the public-source archive.
 
-Dependencies, build trees, validation logs, and staged artifacts are generated locally and excluded from version control. `dist` holds binary release staging; `dist-source` holds public-source staging.
+Dependencies, build trees, validation logs, and staged artifacts are generated locally and excluded from version control. `dist-native` holds Windows native development staging; `build-macos/release` holds Mac development packaging. Public release and public-source staging remain gated; the development tree refuses public-source packaging until parity and source-boundary review are complete.

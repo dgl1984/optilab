@@ -40,11 +40,11 @@ int main(int argc,char**argv) {
     float l[64],r[64],jl[64]{},jr[64]{},nl[64],nr[64];
     for(int i=0;i<64;++i){int t=pos+i;l[i]=float(.18*std::sin(t*.13)+.12*std::sin(t*.019)+(t%997==0?.2:0));r[i]=float(.21*std::sin(t*.071));auto n=core.processSample(l[i],r[i]);nl[i]=n.first;nr[i]=n.second;}
     const float*inputs[]{l,r};float*outputs[]{jl,jr};ysfx_process_float(restored.get(),inputs,outputs,2,2,64);
-    for(int i=0;i<64;++i){if(!std::isfinite(jl[i])||!std::isfinite(jr[i]))throw std::runtime_error("Nonfinite output");double dl=double(jl[i])-nl[i],dr=double(jr[i])-nr[i];maximum=std::max({maximum,std::abs(dl),std::abs(dr)});error+=dl*dl+dr*dr;energy+=double(nl[i])*nl[i]+double(nr[i])*nr[i];}
+    for(int i=0;i<64;++i){if(!std::isfinite(jl[i])||!std::isfinite(jr[i])||!std::isfinite(nl[i])||!std::isfinite(nr[i]))throw std::runtime_error("Nonfinite output");double dl=double(jl[i])-nl[i],dr=double(jr[i])-nr[i];maximum=std::max({maximum,std::abs(dl),std::abs(dr)});error+=dl*dl+dr*dr;energy+=double(nl[i])*nl[i]+double(nr[i])*nr[i];}
    }
    double normalized=std::sqrt(error/std::max(energy,1e-30));auto delay=ysfx_get_pdc_delay(restored.get());
    report<<"legacy/"<<mode<<'/'<<adapt<<'/'<<drive<<'\t'<<maximum<<'\t'<<normalized<<'\t'<<core.latencySamples()<<'\t'<<delay<<'\n';
-   ++cases;if(maximum>1e-6||normalized>1e-6||core.latencySamples()!=delay)++failures;
+   ++cases;if(!std::isfinite(normalized)||maximum>1e-6||normalized>1e-6||core.latencySamples()!=delay)++failures;
   }
   std::cout<<cases<<" legacy slider-only session cases, "<<failures<<" failed\n";return failures?1:0;
  }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 2;}

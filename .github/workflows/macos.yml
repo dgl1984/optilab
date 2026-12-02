@@ -1,11 +1,8 @@
-name: macOS Universal
+name: macOS 1.7 Candidate
 
 on:
   push:
-    branches: [main, macos-port]
-  pull_request:
-  release:
-    types: [published]
+    branches: [candidate/core-1.7-audit-20261201]
   workflow_dispatch:
 
 permissions:
@@ -20,6 +17,26 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Verify preserved Mac and GUI source
+        run: |
+          cat > "$RUNNER_TEMP/protected.sha256" <<'HASHES'
+          96ef887c07921b9ee63c014643869ce84ba5b915fa930680eb838a45e0044a80  BUILD_MACOS.sh
+          a4c38cdac60264aaff7ffb67884e14fc6155d173fb38bdecf20d0aeea1a48403  docs/MACOS.md
+          174e6c9303fd2b34d0c960a9ca47ee7649d67ce7c3d25dc8da6f960c79944485  docs/MACOS_PORTING.md
+          d7f8fbd169bf9158a4611f6c1021f7b2f5e6d3cd17379ef25d4bbf80b663c658  native/CMakeLists.txt
+          17e308f6996b6ec2afa3c2dbacc1fd8a6f50469834d1ebc2eb32e1914e9fa78e  native/plugins/juce/AccessibleParameterSlider.cpp
+          3194a89082ec4f0528c25851354b4dffedaf69b267d0b776e9a9349d4d712a6f  native/plugins/juce/AccessibleParameterSlider.h
+          856325f8dcb6bc543e03c8789de115d59d633a0f9a7b37220f75378650d92e95  native/plugins/juce/PluginEditor.cpp
+          9aed727d4534dc9a7bebe1e2aeef6b056a7cf3503d535367ad137071283c287f  native/plugins/juce/PluginEditor.h
+          975eadc45ba66e727b8f013e29d298ae235ca2cf13bdc3b0212a155c8a6fe483  native/plugins/juce/PluginProcessor.cpp
+          648c962d9b230f7ea6f2d266d1e770cf9556049435db287e2376deac219045e4  native/plugins/juce/PluginProcessor.h
+          320b6a81c5e6c6d9fd87b7b1c5450b47477abac611c1e2f00ab823ae22b62a8d  scripts/fetch-macos-deps.py
+          87ba98c2335fb7b86303e2aeb714aab07caac29287c47802a0acd4c7564010fe  scripts/package_macos.py
+          b0c59a9f9552234d320bd076cc5b81abb7b36343a1e9e1033eece30bdff80c9f  scripts/stage_macos.py
+          f28b657878243a4a138716ca954e1ce8a68bb92831aabb75c2d6f6ca54b2852b  tests/MacClapSmokeTest.cpp
+          9d0e54e6fa23541762bd8deccdc466999592c770822820fc7d91da500787d515  tests/test_macos_packaging.py
+          HASHES
+          shasum -a 256 -c "$RUNNER_TEMP/protected.sha256"
       - name: Verify packaging tests
         run: python3 -m unittest discover -s tests -p 'test_macos_packaging.py'
       - name: Build universal plug-ins, test and package
@@ -55,42 +72,3 @@ jobs:
             build-macos/*.log
             build-macos/Testing/Temporary/LastTest.log
 
-  publish:
-    needs: build
-    if: github.event_name == 'release' || (github.ref == 'refs/heads/main' && github.event_name != 'pull_request')
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-      actions: read
-    concurrency:
-      group: optilab-macos-release
-      cancel-in-progress: false
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - uses: actions/checkout@v6
-      - name: Attach Mac installer to the matching release
-        shell: bash
-        run: |
-          set -euo pipefail
-          version=$(sed -nE 's/^project\(optilab_core VERSION ([0-9]+\.[0-9]+\.[0-9]+).*$/\1/p' native/CMakeLists.txt)
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          tag="v$version"
-          gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name' > releases.txt
-          if ! grep -Fxq "$tag" releases.txt; then
-            echo "No release $tag yet; installer remains available as a CI artifact." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          name="OptiLab-Core-${version}-macOS-Universal.dmg"
-          gh release view "$tag" --json assets --jq '.assets[].name' > assets.txt
-          if grep -Fxq "$name" assets.txt; then
-            echo "Mac installer already published; leaving the asset unchanged." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          gh run download "$GITHUB_RUN_ID" --name OptiLab-Core-macOS-Universal --dir package
-          (cd package && sha256sum --check SHA256SUMS.txt)
-          gh release upload "$tag" "package/$name"
-          gh release download "$tag" --pattern "$name" --dir published
-          cmp "package/$name" "published/$name"
-          echo "Mac download: https://github.com/$GH_REPO/releases/tag/$tag" >> "$GITHUB_STEP_SUMMARY"

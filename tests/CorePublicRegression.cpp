@@ -1,5 +1,6 @@
 #include "OptiLabCore.h"
 #include "OptiLabCoreEngine.h"
+#include "OptiLabDenormalGuard.h"
 
 #include <algorithm>
 #include <array>
@@ -33,6 +34,36 @@ void testDefaultsAndSanitizing() {
     require(OptiLabCore::defaultParameters(OptiLabCore::Mode::SmoothLimiter).inputDriveDb == 0.0, "Smooth default input changed");
 }
 
+
+void testFacadeLifecycleAndBuffers() {
+    OptiLabCore core;
+    require(core.latencySamples() == 0 && core.sectionBoundaryLatency(6) == 0, "Unprepared latency");
+    core.reset();
+    require(core.processSample(0.5f,-0.5f) == std::pair<float,float>{}, "Unprepared output");
+    OptiLabAnalysisFrame analysis;
+    analysis.output = {1.0f,1.0f};
+    require(core.processSampleAnalyzed(1.0f,1.0f,analysis) == std::pair<float,float>{} && analysis.output.left == 0.0f, "Unprepared analysis");
+    core.processInterleaved(nullptr,32,2);
+    core.processPlanar(nullptr,nullptr,32);
+    core.prepare(48000.0);
+    std::vector<float> mono(8192,0.25f), reference=mono;
+    core.processPlanar(mono.data(),nullptr,mono.size());
+    core.reset();
+    core.processInterleaved(reference.data(),reference.size(),1);
+    require(mono == reference, "Mono planar/interleaved mismatch");
+    std::array<float,3> unsupported{0.1f,0.2f,0.3f};
+    core.processInterleaved(unsupported.data(),1,3);
+    require(unsupported == std::array<float,3>{0.1f,0.2f,0.3f}, "Unsupported channel buffer modified");
+#if (defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))) || (defined(__SSE__) && (defined(__i386__) || defined(__x86_64__)))
+    const auto original = _mm_getcsr();
+    const auto caller = original & ~0x8040u;
+    _mm_setcsr(caller);
+    core.processInterleaved(mono.data(),mono.size(),1);
+    const auto restored = _mm_getcsr();
+    _mm_setcsr(original);
+    require(restored == caller, "Core did not restore caller floating point state");
+#endif
+}
 
 void testCoreEngineInputDriveContract() {
     using Mode = OptiLabCoreEngine::Mode;
@@ -71,7 +102,7 @@ void testUnsupportedSampleRateRejects() {
     require(threw, "Unsupported sample rate must be rejected instead of silently clamped");
 }
 
-void testFiniteProcessingAndFixedLatency() {
+void testFiniteProcessingAcrossAdapt() {
     constexpr double sampleRate = 48000.0;
     std::array<OptiLabCore::Mode, 3> modes{
         OptiLabCore::Mode::StreamPolish,
@@ -83,12 +114,10 @@ void testFiniteProcessingAndFixedLatency() {
         auto p = OptiLabCore::defaultParameters(mode);
         core.setParameters(p);
         core.prepare(sampleRate);
-        const auto expectedLatency = core.latencySamples();
 
         for (double adapt : {0.0, 50.0, 100.0}) {
             p.autoAdaptPct = adapt;
             core.setParameters(p);
-            require(core.latencySamples() == expectedLatency, "Per-mode latency changed with Auto-Adapt");
             for (int i = 0; i < 4096; ++i) {
                 const float x = static_cast<float>(0.35 * std::sin(2.0 * 3.141592653589793 * 997.0 * i / sampleRate));
                 const auto y = core.processSample(x, -x * 0.75f);
@@ -138,9 +167,10 @@ void testParameterSanitizing() {
 int main() {
     try {
         testDefaultsAndSanitizing();
+        testFacadeLifecycleAndBuffers();
         testCoreEngineInputDriveContract();
         testUnsupportedSampleRateRejects();
-        testFiniteProcessingAndFixedLatency();
+        testFiniteProcessingAcrossAdapt();
         testResetDeterminism();
         testParameterSanitizing();
         std::cout << "OptiLab Core public regression: PASS\n";

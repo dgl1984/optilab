@@ -5,8 +5,9 @@
 #include "OptiLabParameterCatalog.h"
 #include "OptiLabInternalState.h"
 #include "OptiLabStereoEnhancer.h"
-#include "OptiLabFinalLookahead.h"
 #include "OptiLabLookaheadEnvelope.h"
+#include "OptiLabUnifiedGainPlanner.h"
+#include <memory>
 
 #include <array>
 #include <cstddef>
@@ -58,6 +59,16 @@ public:
         double finalGain = 1.0;
     };
 
+    struct ExperimentalFinalMetrics {
+        std::uint64_t frames=0, acceptedFrames=0, completedEvents=0, acceptedEvents=0;
+        double candidateDeltaEnergy=0., acceptedDeltaEnergy=0., inputEnergy=0.;
+        double lastCandidateMid=0., lastCandidateSide=0.;
+        double maximumAcceptance=0., minimumBurden=1.;
+        double firstMinimumGain=1., secondMinimumGain=1., deliveryMinimumGain=1.;
+    };
+    void setExperimentalMetricsEnabled(bool enabled) noexcept { experimentalMetricsEnabled_ = enabled; }
+    ExperimentalFinalMetrics experimentalFinalMetrics() const noexcept { return experimentalMetrics_; }
+
     static constexpr double minimumSupportedSampleRate = 8000.0;
     static constexpr double maximumSupportedSampleRate = 768000.0;
 
@@ -71,7 +82,8 @@ public:
 
     void prepare(double newSampleRate);
     void setParameters(const Parameters& newParameters);
-    void setPreparedParameters(Mode mode, const ParameterValues& values, double inputDriveDb, int presetIndex) noexcept;
+    // Internal prepared recipe: false rejects the entire malformed update.
+    bool setPreparedParameters(Mode mode, const ParameterValues& values, double inputDriveDb, int presetIndex) noexcept;
     void setParameterValue(std::string_view key, double value);
     bool setParameterValueRealtime(std::string_view key, double value) noexcept;
     bool setParameterValueRealtimeDeferred(std::string_view key, double value) noexcept;
@@ -83,38 +95,32 @@ public:
     ParameterValues effectiveCoreValues() const;
     void setActivityTracking(bool enabled) noexcept { activityTracking = enabled; }
     void setOutputTap(OutputTap tap) noexcept;
-    bool auxTapEnabled() const noexcept { return c24 == 1; }
     std::size_t latencySamples() const noexcept;
+    // Diagnostic-only: cumulative delay up to the numbered signal boundary.
+    std::size_t boundaryLatency(int boundary) const noexcept;
     void reset();
 
     std::pair<float, float> processSample(float left, float right);
     std::pair<float, float> processSampleAnalyzed(
         float left, float right, OptiLabAnalysisFrame& analysis);
-    struct AuxFrame {
-        std::pair<double, double> output{};
-        std::pair<double, double> input{};
-        std::size_t capturedLatency = 0;
-        bool captured = false;
-    };
-    std::pair<float, float> processSampleRouted(double left, double right,
-        double auxLeft, double auxRight, AuxFrame& aux, OptiLabAnalysisFrame* analysis = nullptr);
     void processPlanar(float* left, float* right, std::size_t frames);
     void processInterleaved(float* samples, std::size_t frames, std::size_t channels);
 
 private:
-    template <bool Analyze, bool AuxEnabled = false>
+    std::unique_ptr<optilab_research::UnifiedGainPlanner> experimentalFinal_, experimentalTonal_;
+    ExperimentalFinalMetrics experimentalMetrics_;
+    bool experimentalMetricsEnabled_ = false;
+    double experimentalShaverMinimumGain_=1.;
+    double earlyShaverCrestWeight_=0.0, shaverAcceptanceLimit_=1.0;
+    template <bool Analyze>
     std::pair<float, float> processSampleImpl(
-        float left, float right, OptiLabAnalysisFrame* analysis, AuxFrame* aux = nullptr);
-    std::size_t boundaryLatency(int boundary) const noexcept;
+        float left, float right, OptiLabAnalysisFrame* analysis);
     bool segmentOwnsSection(std::size_t section) const noexcept;
     bool diagnosticRequestsSection(std::size_t section) const noexcept;
     bool shouldRunSection(std::size_t section) const noexcept;
     bool stopAtBoundary(int boundary) const noexcept;
     bool diagnosticTapIsInSegment() const noexcept;
     void refreshRoutingCache() noexcept;
-    void observeAux(int boundary, double l, double r, AuxFrame* aux) const noexcept;
-    std::vector<std::pair<double, double>> auxTapHistory;
-    std::size_t auxWrite = 0;
     std::array<bool, 6> sectionOwnedCache{true, true, true, true, true, true};
     std::array<bool, 6> sectionRunCache{true, true, true, true, true, true};
     bool allSectionsBypassedCache = false;
@@ -298,7 +304,6 @@ private:
     static double limiterBandClip(double x, double limit, double amount, double soft);
     static double purePeakRound(double x, double th, double amt, double driveMul);
     static double hardLimit(double x, double ceiling);
-    static double hybridShaveToLimit(double x, double limit, double depthDb);
     double hybridEventTonalCorrelation(std::int64_t nowAbs) const;
     void processDelivery(
         double& left, double& right, double& referenceLeft, double& referenceRight,
@@ -320,19 +325,17 @@ private:
     // These fixed rings must preserve their physical-time windows through the
     // full advertised sample-rate range. 1.5 ms at 768 kHz is 1152 samples;
     // the mastering path needs 10 ms = 7680 samples.
-    static constexpr int fcsBufferLength = OptiLabFinalLookahead::capacity;
     static constexpr int snubBufferLength = 2048;
     static constexpr int masterBufferLength = 8192;
 
-    OptiLabFinalLookahead finalLookahead;
 
     // One transparent reconstruction-aware delivery limiter owns final
     // ceiling safety. Its detector is oversampled; audio remains at the host
     // sample rate. The reference buffers keep Final Delta time-aligned.
     static constexpr int deliveryBufferLength = 2048;
-    static constexpr int deliveryDetectorTaps = 25;
-    static constexpr int deliveryDetectorPhases = 8;
-    static constexpr int deliveryDetectorDelaySamples = 12;
+    static constexpr int deliveryDetectorTaps = 129;
+    static constexpr int deliveryDetectorPhases = 16;
+    static constexpr int deliveryDetectorDelaySamples = 64;
     std::array<double, deliveryBufferLength> deliveryBufL{};
     std::array<double, deliveryBufferLength> deliveryBufR{};
     std::array<double, deliveryBufferLength> deliveryRefL{};
@@ -348,6 +351,10 @@ private:
     double deliveryGain = 1.0;
     double deliveryRelease = 0.0;
     double deliveryTarget = 1.0;
+    // A nonzero countdown means the FIR history may contain a sample above
+    // the conservative reconstruction bound. It never changes audio timing.
+    double deliveryQuietLimit = 0.0;
+    int deliveryQuietCountdown = deliveryDetectorTaps;
 
     // Shared sustained-event guard for the final delivery limiter. This is
     // deliberately mode-agnostic: Podcast, Stream, and Smooth all use the
@@ -366,11 +373,9 @@ private:
     double deliverySustainedSmoothCoeff = 0.0;
     double deliverySustainedTarget = 1.0;
     double deliverySustainedSmoothed = 1.0;
-    OptiLabLookaheadEnvelope deliveryEnvelope, hybridEnvelope;
+    OptiLabLookaheadEnvelope deliveryEnvelope;
 
-    // Post-Final hybrid: the original limiter/clipper chain remains intact.
-    // Its completed output is fed into this independent selective shaver +
-    // lookahead limiter, so the hybrid never changes legacy clipper behavior.
+    // Selective shaver classifier preceding the two musical limiters.
     // Preserve the original ring topology through 192 kHz. At higher rates
     // prepare() grows these vectors only as needed to preserve the same
     // physical-time classifier/burden windows.
@@ -380,17 +385,9 @@ private:
     std::vector<double> hybridRawR = std::vector<double>(hybridBaseHistoryLength, 0.0);
     std::vector<double> hybridCandidateL = std::vector<double>(hybridBaseHistoryLength, 0.0);
     std::vector<double> hybridCandidateR = std::vector<double>(hybridBaseHistoryLength, 0.0);
-    std::vector<double> hybridShavedL = std::vector<double>(hybridBaseHistoryLength, 0.0);
-    std::vector<double> hybridShavedR = std::vector<double>(hybridBaseHistoryLength, 0.0);
-    std::vector<double> hybridRequiredGain = std::vector<double>(hybridBaseHistoryLength, 1.0);
     std::vector<double> hybridBurden = std::vector<double>(hybridBaseHistoryLength, 1.0);
     std::vector<double> hybridEventGate = std::vector<double>(hybridBaseHistoryLength, 0.0);
-    std::vector<double> hybridWorkLimit = std::vector<double>(hybridBaseHistoryLength, 1.0);
     std::vector<double> hybridMakeup = std::vector<double>(hybridBaseHistoryLength, 1.0);
-    std::vector<double> hybridFinalRefL = std::vector<double>(hybridBaseHistoryLength, 0.0);
-    std::vector<double> hybridFinalRefR = std::vector<double>(hybridBaseHistoryLength, 0.0);
-    std::vector<double> hybridControlGain = std::vector<double>(hybridBaseHistoryLength, 1.0);
-    std::vector<double> hybridAttackShape = std::vector<double>(hybridBaseHistoryLength, 1.0);
     std::vector<double> hybridRefEnergy = std::vector<double>(hybridBaseEnergyLength, 0.0);
     std::vector<double> hybridDeltaEnergy = std::vector<double>(hybridBaseEnergyLength, 0.0);
     int hybridWrite = 0;
@@ -399,7 +396,6 @@ private:
     int hybridBurdenWindowSamples = 1;
     int hybridClassificationSamples = 0;
     int hybridLimiterLookaheadSamples = 0;
-    int hybridTotalDelaySamples = 0;
     int hybridPeriodMinSamples = 2;
     int hybridPeriodMaxSamples = 3;
     std::int64_t hybridSampleClock = 0;
@@ -415,8 +411,6 @@ private:
     double hybridBurdenAccept = 1.0;
     double hybridBurdenAttack = 0.0;
     double hybridBurdenRelease = 0.0;
-    double hybridLimiterRelease = 0.0;
-    double hybridLimiterGain = 1.0;
 
     std::array<std::array<double, snubBufferLength>, 6> snubL{};
     std::array<std::array<double, snubBufferLength>, 6> snubR{};
@@ -439,11 +433,10 @@ private:
     double presenceGain = 1.0;
     double brillianceGain = 1.0;
     double clipDriveMb = 1.0;
-    double clipDriveFull = 1.0;
     double ceiling = 1.0;
+    float deliveryCeilingFloat = 1.0f;
     double finalThresholdDriveTarget = 1.0;
     double finalThresholdDriveS = 1.0;
-    double finalThresholdGuardGain = 1.0;
     double postAgcSmoothDriveAmt = 0.0;
     double postXt2SmoothDriveAmt = 0.0;
     double postAgcSmoothRecoveryGain = 1.0;
@@ -451,6 +444,12 @@ private:
     double densityOutputGain = 1.0;
     double mbClipMix = 0.0;
     bool useCoreDensity = false;
+    // Approved 80% Stream anchor authority carried from parameter
+    // preparation into the process loop (see c41/c42).
+    double streamAnchorWeight_ = 0.0;
+    double streamAnchorPeakControlWeight_ = 0.0;
+    double podcastContour = 0.0;
+    std::array<double, 2> podcastLowMakeup{1.0, 1.0};
     double mbShape = 0.0;
     double shapeHighAmount = 0.0;
     // Optional Crossover-Aware Shape calibration for coherent LR4/LR8.
@@ -500,7 +499,6 @@ private:
     int phaseModeLast = -1;
     int phaseStages = 0;
     int effectiveSnubberLookahead = 0;
-    int effectiveFinalLookahead = 0;
     int masteringLookaheadSamples = 0;
 
     double agcMix = 0.0;
@@ -517,10 +515,7 @@ private:
     bool useFoundationGuard = false;
     double bassClip = 0.0;
     double bassClipDensity = 0.0;
-    double prelimitMix = 1.0;
-    double clipRestraint = 1.0;
     bool peakOnlyFinalLimiter = false;
-    double prelimitThresh = 1.0;
     double fcsThreshSetting = 1.0;
 
     double agcEnvAttack = 0.0;
@@ -534,8 +529,6 @@ private:
     double bandReleaseSlow = 0.0;
     double lowBandRelease = 0.0;
     double lowBandReleaseSlow = 0.0;
-    double clipAttack = 0.0;
-    double clipRelease = 0.0;
     double finalThresholdSmooth = 0.0;
     double recombAttack = 0.0;
     double recombRelease = 0.0;
@@ -657,6 +650,9 @@ private:
     std::array<double, 6> shapeServoDb{};
     std::array<double, 6> shapeServoGain{1.0, 1.0, 1.0, 1.0, 1.0, 1.0};
     std::array<double, 6> shapePowerAccum{};
+    // Stream makeup: pre-tone mid/air, driven air, and pre-Density bass power.
+    std::array<double, 4> streamTonePowerAccum{};
+    std::array<double, 4> streamToneLevel{};
     double currentAgcLowEffGain = 1.0;
     double currentAgcHighEffGain = 1.0;
     double currentDensityGain = 1.0;
@@ -690,7 +686,7 @@ private:
     optilab_crossover::CoherentLr8SixBand<Biquad> densityLr8L, densityLr8R;
     OnePole adaptTopAirHpL, adaptTopAirHpR;
     FmFilter fmPreL, fmPreR, fmDeemphL, fmDeemphR;
-    PeakEnv adaptTopEdgeEnv, adaptTopEdgeProgEnv, adaptTopAirEnv, adaptTopAirProgEnv;
+    PeakEnv adaptTopEdgeEnv, adaptTopProgEnv, adaptTopAirEnv;
     std::array<GainCell, 6> lim;
     std::array<EventCell, 6> mbEvent;
     std::array<DcClipper, 4> mbClipL, mbClipR;
@@ -706,8 +702,6 @@ private:
     Biquad transitionPeakL, transitionPeakR;
     Biquad lowFloorL, lowFloorR;
     SmoothRounder postXt2RoundL, postXt2RoundR;
-    PeakEnv finalFullEnv;
-    GainCell preclip;
     OnePole distLpfL, distLpfR;
     Biquad lpf15_1L, lpf15_1R, lpf15_2L, lpf15_2R;
     OnePole fcsResL, fcsResR;

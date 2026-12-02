@@ -36,7 +36,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout OptiLabCoreAudioProcessor::c
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
     layout.add(std::make_unique<juce::AudioParameterChoice>(
         juce::ParameterID(modeId, 1), "Mode",
-        juce::StringArray{"Stream polish", "Podcast Leveler", "Smooth Limiter"}, 0));
+        juce::StringArray{"Stream polish", "Podcast / Talk Radio", "Smooth Limiter"}, 0));
     layout.add(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID(inputId, 1), "Input Drive",
         juce::NormalisableRange<float>(-18.0f, 18.0f, 0.1f), 0.0f,
@@ -76,6 +76,10 @@ void OptiLabCoreAudioProcessor::prepareToPlay(double sampleRate, int) {
 
 void OptiLabCoreAudioProcessor::releaseResources() { coreReady_ = false; }
 
+void OptiLabCoreAudioProcessor::reset() {
+    if (coreReady_) core_.reset();
+}
+
 OptiLabCore::Parameters OptiLabCoreAudioProcessor::currentCoreParameters() const noexcept {
     const float rawMode = modeValue_->load();
     const int mode = static_cast<int>(OptiLabCore::sanitizeMode(std::isfinite(rawMode) && rawMode >= 0 && rawMode <= 2 ? static_cast<int>(std::lround(rawMode)) : -1));
@@ -110,8 +114,10 @@ void OptiLabCoreAudioProcessor::updateCoreParametersIfNeeded() {
 
 void OptiLabCoreAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) {
     juce::ScopedNoDenormals noDenormals;
-    if (!coreReady_) {
-        buffer.clear();
+    if (!coreReady_.load(std::memory_order_acquire)) {
+        // Leave supported input channels intact, as in the other native adapters.
+        for (int ch = getTotalNumInputChannels(); ch < buffer.getNumChannels(); ++ch)
+            buffer.clear(ch, 0, buffer.getNumSamples());
         return;
     }
     updateCoreParametersIfNeeded();
@@ -130,8 +136,10 @@ void OptiLabCoreAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, j
 
 void OptiLabCoreAudioProcessor::processBlock(juce::AudioBuffer<double>& buffer, juce::MidiBuffer&) {
     juce::ScopedNoDenormals noDenormals;
-    if (!coreReady_) {
-        buffer.clear();
+    if (!coreReady_.load(std::memory_order_acquire)) {
+        // Leave supported input channels intact, as in the other native adapters.
+        for (int ch = getTotalNumInputChannels(); ch < buffer.getNumChannels(); ++ch)
+            buffer.clear(ch, 0, buffer.getNumSamples());
         return;
     }
     updateCoreParametersIfNeeded();

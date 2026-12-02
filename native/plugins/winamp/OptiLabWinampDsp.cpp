@@ -57,9 +57,19 @@ struct ProcessorState {
     int appliedInputTenths = 0;
     int appliedAdaptPercent = 0;
     bool prepared = false;
+    // The host serializes decode callbacks. Lifecycle callbacks publish an epoch
+    // instead of touching decode-owned engine state. Odd = active, even = inactive.
+    std::atomic<unsigned> lifecycle{1};
+    unsigned appliedLifecycle = 0;
 };
 
 ProcessorState processor;
+
+void publishLifecycle(ProcessorState& state, bool active) noexcept {
+    unsigned epoch = state.lifecycle.load(std::memory_order_relaxed);
+    while (!state.lifecycle.compare_exchange_weak(epoch, ((epoch + 2u) & ~1u) | (active ? 1u : 0u),
+                                                  std::memory_order_release, std::memory_order_relaxed)) {}
+}
 
 const wchar_t* settingsRegistryPath() noexcept {
     static const std::array<wchar_t, 512> path = [] {
@@ -280,7 +290,7 @@ void updateMeters(HWND dialog) {
 void populateDialog(HWND dialog, DialogSettings& settings) {
     HWND mode = GetDlgItem(dialog, IDC_MODE);
     SendMessageW(mode, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Stream polish"));
-    SendMessageW(mode, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Podcast Leveler"));
+    SendMessageW(mode, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Podcast / Talk Radio"));
     SendMessageW(mode, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Smooth Limiter"));
     SendMessageW(mode, CB_SETCURSEL, static_cast<WPARAM>(settings.mode), 0);
     SendDlgItemMessageW(dialog, IDC_INPUT_DRIVE, TBM_SETRANGE, TRUE, MAKELONG(0, 360));
@@ -393,6 +403,8 @@ INT_PTR CALLBACK configDialogProc(HWND dialog, UINT message, WPARAM wParam, LPAR
 }
 
 void configure(WinampDspModule* module) {
+    INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_PROGRESS_CLASS | ICC_BAR_CLASSES};
+    InitCommonControlsEx(&controls);
     ensureSettingsLoaded();
     const int originalVisualMeters = targetVisualMeters.load(std::memory_order_relaxed);
     DialogSettings settings{
@@ -421,11 +433,8 @@ int initialize(WinampDspModule* module) {
     INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_PROGRESS_CLASS | ICC_BAR_CLASSES};
     InitCommonControlsEx(&controls);
     ensureSettingsLoaded();
-    processor.prepared = false;
-    processor.appliedMode = -1;
-    if (module) {
-        module->userData = &processor;
-    }
+    (void)module;
+    publishLifecycle(processor, true);
     return 0;
 }
 
@@ -455,6 +464,13 @@ int modifySamples(WinampDspModule* module, short* samples, int frames, int bitsP
     auto* state = module && module->userData
                       ? static_cast<ProcessorState*>(module->userData)
                       : &processor;
+    const unsigned epoch = state->lifecycle.load(std::memory_order_acquire);
+    if (epoch != state->appliedLifecycle) {
+        state->prepared = false;
+        state->appliedMode = -1;
+        state->appliedLifecycle = epoch;
+    }
+    if ((epoch & 1u) == 0) return frames;
     if (channels < 1 || channels > 2 ||
         optilab::winamp::bytesPerSample(bitsPerSample) == 0 ||
         !OptiLabCoreEngine::isSampleRateSupported(sampleRate)) {
@@ -473,7 +489,12 @@ int modifySamples(WinampDspModule* module, short* samples, int frames, int bitsP
         state->channels = channels;
         state->prepared = true;
     } else {
-        applySettings(*state);
+        try {
+            applySettings(*state);
+        } catch (const std::exception&) {
+            state->prepared = false;
+            return frames;
+        }
     }
 
     auto* bytes = reinterpret_cast<std::uint8_t*>(samples);
@@ -520,11 +541,8 @@ int modifySamples(WinampDspModule* module, short* samples, int frames, int bitsP
 }
 
 void shutdown(WinampDspModule* module) {
-    processor.prepared = false;
-    processor.appliedMode = -1;
-    if (module) {
-        module->userData = nullptr;
-    }
+    (void)module;
+    publishLifecycle(processor, false);
 }
 
 char moduleDescription[] = "OptiLab Core " OPTILAB_VERSION_STRING;
@@ -538,7 +556,7 @@ WinampDspModule module{
     initialize,
     modifySamples,
     shutdown,
-    nullptr,
+    &processor,
 };
 
 WinampDspModule* getModule(int index) {

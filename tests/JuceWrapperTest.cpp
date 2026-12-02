@@ -22,6 +22,31 @@ void require(bool condition, const char* message) {
 
 // Exercise the editor attachment, host parameter, processor cache, and live DSP
 // together. Direct Core parameter tests cannot detect a disconnected UI slider.
+void testUnpreparedPassthrough() {
+    OptiLabCoreAudioProcessor processor;
+    juce::MidiBuffer midi;
+    for (double rate : {4000.0, 48000.0}) {
+        processor.prepareToPlay(rate, 64);
+        if (rate == 48000.0) processor.releaseResources();
+        juce::AudioBuffer<float> single(2, 64);
+        juce::AudioBuffer<double> dual(2, 64);
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < 64; ++i) {
+                single.setSample(ch, i, float(i - 32 + ch) / 64.0f);
+                dual.setSample(ch, i, double(i - 32 + ch) / 64.0);
+            }
+        processor.processBlock(single, midi);
+        processor.processBlock(dual, midi);
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < 64; ++i) {
+                require(single.getSample(ch, i) == float(i - 32 + ch) / 64.0f, "Inactive float path muted audio");
+                require(dual.getSample(ch, i) == double(i - 32 + ch) / 64.0, "Inactive double path muted audio");
+            }
+    }
+    processor.prepareToPlay(48000.0, 64);
+    require(processor.getLatencySamples() > 0, "Supported-rate preparation did not recover");
+}
+
 void testLiveModeLatency() {
     struct LatencyListener final : juce::AudioProcessorListener {
         int changes = 0;
@@ -41,18 +66,24 @@ void testLiveModeLatency() {
     juce::MidiBuffer midi;
     // Deliberately do not pump the message loop: offline and busy-host audio
     // processing must report its active delay without an asynchronous probe.
+    auto reference = std::make_unique<OptiLabCore>();
+    reference->prepare(48000.0);
     for (int selected : {1, 2, 0, 2, 1, 0}) {
         mode->setValueNotifyingHost(mode->convertTo0to1(float(selected)));
         for (float amount : {0.0f, 50.0f, 100.0f}) {
             const int changesBefore = listener.changes;
+            const int latencyBefore = processor.getLatencySamples();
             adapt->setValueNotifyingHost(adapt->convertTo0to1(amount));
             block.clear();
             processor.processBlock(block, midi);
-            const int expected = selected == 0 ? 648 : selected == 1 ? 301 : 1033;
+            auto parameters = OptiLabCore::defaultParameters(static_cast<OptiLabCore::Mode>(selected));
+            parameters.autoAdaptPct = amount;
+            reference->setParameters(parameters);
+            const int expected = static_cast<int>(reference->latencySamples());
             require(processor.getLatencySamples() == expected,
                     "Host latency does not match active mode before message dispatch");
-            if (amount != 0.0f)
-                require(listener.changes == changesBefore, "Auto-Adapt unnecessarily notified host latency");
+            require((listener.changes != changesBefore) == (latencyBefore != expected),
+                    "Host latency notification did not match the actual delay change");
         }
     }
     processor.removeListener(&listener);
@@ -67,7 +98,8 @@ void testLiveAdaptSlider() {
         auto* mode = state.getParameter("mode");
         auto* input = state.getParameter("inputDrive");
         mode->setValueNotifyingHost(mode->convertTo0to1(float(modeIndex)));
-        const float drive = OptiLabCoreAudioProcessor::modeStartInputDb(modeIndex);
+        // Smooth is drive-dependent: probe it above threshold, not at quiet unity.
+        const float drive = modeIndex == 2 ? 12.0f : OptiLabCoreAudioProcessor::modeStartInputDb(modeIndex);
         input->setValueNotifyingHost(input->convertTo0to1(drive));
         std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());
         juce::Slider* slider = nullptr;
@@ -78,6 +110,7 @@ void testLiveAdaptSlider() {
         processor.prepareToPlay(rate, blockSize);
         OptiLabCore expected, fixedZero;
         auto parameters = OptiLabCore::defaultParameters(static_cast<OptiLabCore::Mode>(modeIndex));
+        parameters.inputDriveDb = drive;
         expected.setParameters(parameters); expected.prepare(rate);
         fixedZero.setParameters(parameters); fixedZero.prepare(rate);
         juce::AudioBuffer<float> block(2, blockSize);
@@ -129,6 +162,7 @@ void testLiveAdaptSlider() {
 int main() {
     try {
         juce::ScopedJuceInitialiser_GUI gui;
+        testUnpreparedPassthrough();
         testLiveAdaptSlider();
         testLiveModeLatency();
         OptiLabCoreAudioProcessor processor;
@@ -165,6 +199,13 @@ int main() {
             for (int i = 0; i < buffer.getNumSamples(); ++i)
                 require(std::isfinite(buffer.getSample(ch, i)), "JUCE processBlock emitted non-finite sample");
 
+        processor.reset();
+        buffer.clear();
+        processor.processBlock(buffer, midi);
+        for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+            for (int i = 0; i < buffer.getNumSamples(); ++i)
+                require(buffer.getSample(ch, i) == 0.0f, "Host reset retained stale audio");
+
         juce::MemoryBlock saved;
         input->setValueNotifyingHost(input->convertTo0to1(6.0f));
         adapt->setValueNotifyingHost(adapt->convertTo0to1(55.0f));
@@ -199,8 +240,8 @@ int main() {
             rateProbe.processBlock(d, midi);
             for (int ch = 0; ch < 2; ++ch)
                 for (int i = 0; i < 64; ++i)
-                    require(f.getSample(ch, i) == 0 && d.getSample(ch, i) == 0,
-                            "Unsupported rate did not silence output");
+                    require(f.getSample(ch, i) == 0.5f && d.getSample(ch, i) == 0.5,
+                            "Unsupported rate did not pass through unchanged");
         }
         rateProbe.prepareToPlay(48000, 2048);
         require(rateProbe.getLatencySamples() > 0, "Supported rate did not recover latency");

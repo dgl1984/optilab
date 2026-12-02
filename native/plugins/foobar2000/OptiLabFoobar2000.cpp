@@ -117,7 +117,7 @@ void setAutoAdapt(HWND dialog, int percent) {
 void populateDialog(HWND dialog, PresetData& data) {
     const HWND mode = GetDlgItem(dialog, IDC_OPTILAB_MODE);
     SendMessageW(mode, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Stream polish"));
-    SendMessageW(mode, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Podcast Leveler"));
+    SendMessageW(mode, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Podcast / Talk Radio"));
     SendMessageW(mode, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Smooth Limiter"));
     SendMessageW(mode, CB_SETCURSEL, static_cast<WPARAM>(data.mode), 0);
     SendDlgItemMessageW(dialog, IDC_OPTILAB_INPUT_DRIVE, TBM_SETRANGE, TRUE,

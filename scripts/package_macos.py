@@ -30,7 +30,7 @@ PLUGIN_BUNDLES = (
     (MACOS_CLAP_NAME, "/Library/Audio/Plug-Ins/CLAP", "CLAP plug-in"),
     (MACOS_AU_NAME, "/Library/Audio/Plug-Ins/Components", "Audio Unit plug-in (Logic, GarageBand)"),
 )
-DISK_IMAGE_ITEMS = ("docs", "licenses", "LICENSE", "NOTICE", "Effects", "CHANGELOG.md")
+DISK_IMAGE_ITEMS = ("docs", "licenses", "LICENSE", "NOTICE", "BUILD_STATUS.txt", "CHANGELOG.md", "RELEASING.md", "TESTING.md")
 INSTALLER_NAME = "Install OptiLab Core.pkg"
 IDENTIFIER = "com.lanesaudio.optilabcore"
 MINIMUM_MACOS = "12.0"
@@ -114,7 +114,7 @@ def sha256(path: Path) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Sign staged OptiLab Core macOS release and build its disk image.")
-    ap.add_argument("--portable", type=Path, required=True, help="Staged release directory from stage_release.py.")
+    ap.add_argument("--portable", type=Path, required=True, help="Staged release directory from stage_macos.py.")
     ap.add_argument("--output-dir", type=Path, required=True, help="Directory for the .dmg and SHA256SUMS.txt.")
     ap.add_argument("--version", required=True, help="OptiLab Core version, e.g. 1.2.0.")
     args = ap.parse_args()
@@ -133,7 +133,7 @@ def main() -> int:
 
     output_dir = args.output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    image = output_dir / f"OptiLab-Core-{args.version}-macOS-Universal.dmg"
+    image = output_dir / f"OptiLab-Core-{args.version}-macOS-Universal-Development.dmg"
 
     with tempfile.TemporaryDirectory(prefix="optilabcore-product-") as td:
         work = Path(td)

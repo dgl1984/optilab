@@ -1,9 +1,6 @@
 # JSFX companion
 
-`Effects/optilab_core.jsfx` restores JSFX as a CP13 release target. It implements
-the same three controls and processing trajectory as the native Core. Native
-Core, VST3, CLAP, foobar2000 and Winamp DSP sources were not changed for this port.
-The Winamp integer-PCM delivery safeguard remains specific to that wrapper.
+This unpublished candidate ports the listening-approved Recovery21 native engine, including fractional Auto-Adapt interpolation, the stacked musical limiters, reconstruction-aware delivery and settings-dependent latency. Its public sliders and graphical interface are preserved from 1.6. The integrated candidate passed thorough numerical parity: 324 coordinator states and 1,302 audio comparisons including legacy session recall. The validation record identifies the exact native and JSFX source hashes. Actual REAPER host and realtime performance acceptance remain separate companion-specific release gates; they do not block a native-only release.
 
 Copy the file to the `Effects` folder in the REAPER resource directory. In
 REAPER, use **Options > Show REAPER resource path in explorer/finder** to find
@@ -13,13 +10,16 @@ Auto-Adapt 0%.
 The JSFX Mode values retain their existing session meaning: 0 is Podcast
 Leveler, 1 is Stream polish, and 2 is Smooth Limiter. Native formats list Stream
 first. Selecting a mode restores that mode's Input Drive default; loading saved
-JSFX state preserves its saved drive. The companion keeps the same public controls and trajectory as native Core;
+JSFX state preserves its saved drive. The companion keeps the same three public controls;
 its coordinator scratch state is an implementation detail rather than a published control map.
+
+The companion's internal memory arenas (numeric base offsets for filters,
+rings and endpoint tables) are documented in [the JSFX memory map](JSFX_MEMORY_MAP.md).
 
 ## Reproducible validation
 
 Run `VALIDATE_JSFX.bat` for the normal gate or add `-Thorough` for the extended
-matrix. The runtime is pinned to ysfx revision
+matrix. Both gates must pass against the live native reference without changing tests or tolerances. The runtime is pinned to ysfx revision
 `8077347ccf4115567aed81400281dca57acbb0cc`; it is a build/test dependency and is
 not included in the plugin payload. Tests use generated signals and native Core
 output as their reference, without private recordings or named parameter maps.
@@ -34,14 +34,10 @@ RMS error must remain at or below 0.000001; reported latency must match exactly.
 These are numerical regression limits, not a claim of bit identity for every
 possible input or host.
 
-The original CP13 restoration measurements passed all 405 rate/drive and 120 longer
-cases, with a largest sample difference of 0.00000005960464477539063. The
-42 live-update/state cases and 27 legacy-session cases also passed. Reports identify the
-exact tested source and runtime.
-
 ## Release acceptance
 
-The maintainer confirmed REAPER host, accessibility and listening acceptance
-for version 1.5.0 on October 29, 2026. This acceptance is separate from the
-headless DSP regression results above. Future releases still require the
-checks in [the release procedure](../RELEASING.md).
+The maintainer reports that all REAPER tests passed before this audit, and the native sound has listening approval across all three modes. This is pre-audit acceptance, not a new test of the JSFX port. Verify the port in REAPER with saved 1.6 projects, keyboard and screen reader, live automation, playback, rendering, realtime CPU/dropouts and changing PDC as described in [the release procedure](../RELEASING.md). The candidate metadata remains marked unreleased until publication is approved. As in the native adapter, unsupported rates outside 8–768 kHz bypass processing and report zero latency.
+
+## Combined review package
+
+The Windows combined review ZIP includes the companion at its existing `Effects/optilab_core.jsfx` location for local testing. Its metadata remains marked unreleased. The integrated Stream coordinator and engine changes are covered by the numerical parity gate; REAPER host behavior and realtime CPU still need testing before publication. Private validation logs and research data are kept outside the distributable source and Windows ZIP.

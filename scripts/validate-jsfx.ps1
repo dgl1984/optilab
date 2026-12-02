@@ -45,7 +45,7 @@ try {
     if($LASTEXITCODE -ne 0 -or $dirty){throw 'ysfx has tracked local modifications; use an unmodified pinned checkout'}
     $RuntimeBuild=Join-Path $BuildDirectory 'runtime'
     $Integration=Join-Path $Root 'tests\jsfx\ysfx-integration.cmake'
-    Run 'Configure headless JSFX regression runtime' $cmake @('-S',$YsfxSourceDirectory,'-B',$RuntimeBuild,'-G','Visual Studio 17 2022','-A','Win32','-DYSFX_PLUGIN=OFF','-DYSFX_GFX=OFF','-DCMAKE_BUILD_TYPE=Release',('-DCMAKE_PROJECT_ysfx_INCLUDE='+$Integration))
+    Run 'Configure headless JSFX regression runtime' $cmake @('-S',$YsfxSourceDirectory,'-B',$RuntimeBuild,'-G','Visual Studio 17 2022','-A','Win32','-DYSFX_PLUGIN=OFF','-DYSFX_GFX=OFF','-UOPTILAB_EXPERIMENTAL_UNIFIED_FINAL','-DCMAKE_BUILD_TYPE=Release',('-DCMAKE_PROJECT_ysfx_INCLUDE='+$Integration))
     Run 'Build JSFX regression' $cmake @('--build',$RuntimeBuild,'--config','Release','--target','optilab-jsfx-regression','optilab-jsfx-legacy-state-regression','--','/m')
     $Report=Join-Path $BuildDirectory 'JSFX_RESULTS.tsv'
     $testArguments=@($Script,$Report)
@@ -60,7 +60,10 @@ try {
     $legacyCount=@(Import-Csv -LiteralPath $LegacyReport -Delimiter "`t").Count
     if($legacyCount -ne 27){throw 'Incomplete legacy JSFX session report'}
     $sourceFiles=@(Get-ChildItem -LiteralPath (Join-Path $Root 'native') -Recurse -File | Where-Object {$_.FullName -notlike '*\third_party\*' -and $_.FullName -notlike '*\generated\*'} | Sort-Object FullName | ForEach-Object {@{path=$_.FullName.Substring($Root.Length+1).Replace('\','/');sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}})
-    @{status='passed';ysfxRevision=$Revision;jsfxSha256=(Get-FileHash -LiteralPath $Script -Algorithm SHA256).Hash.ToLowerInvariant();audioCases=$count;legacyAudioCases=$legacyCount;totalAudioComparisons=($count+$legacyCount);testSourceSha256=(Get-FileHash -LiteralPath (Join-Path $Root 'tests\JsfxRegression.cpp') -Algorithm SHA256).Hash.ToLowerInvariant();legacyTestSourceSha256=(Get-FileHash -LiteralPath (Join-Path $Root 'tests\JsfxLegacyStateTest.cpp') -Algorithm SHA256).Hash.ToLowerInvariant();coordinatorStates=324;numberedValues=27216;absoluteTolerance=1e-6;normalizedTolerance=1e-6;thorough=[bool]$Thorough;nativeSources=$sourceFiles;finishedUtc=[DateTime]::UtcNow.ToString('o')} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $BuildDirectory 'JSFX_VALIDATION.json')
+    $runtimeEntries = @(Select-String -LiteralPath (Join-Path $Root 'native\engine\OptiLabParameters.def') -Pattern '^OP_PARAMETER\(').Count
+    $privateEntries = @(Select-String -LiteralPath (Join-Path $Root 'native\engine\OptiLabInternalState.def') -Pattern '^OP_INTERNAL\(').Count
+    $numberedValues = 324 * ($runtimeEntries + $privateEntries)
+    @{status='passed';ysfxRevision=$Revision;jsfxSha256=(Get-FileHash -LiteralPath $Script -Algorithm SHA256).Hash.ToLowerInvariant();audioCases=$count;legacyAudioCases=$legacyCount;totalAudioComparisons=($count+$legacyCount);testSourceSha256=(Get-FileHash -LiteralPath (Join-Path $Root 'tests\JsfxRegression.cpp') -Algorithm SHA256).Hash.ToLowerInvariant();legacyTestSourceSha256=(Get-FileHash -LiteralPath (Join-Path $Root 'tests\JsfxLegacyStateTest.cpp') -Algorithm SHA256).Hash.ToLowerInvariant();coordinatorStates=324;numberedValues=$numberedValues;absoluteTolerance=1e-6;normalizedTolerance=1e-6;thorough=[bool]$Thorough;nativeSources=$sourceFiles;finishedUtc=[DateTime]::UtcNow.ToString('o')} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $BuildDirectory 'JSFX_VALIDATION.json')
     Write-Host '=== JSFX PASS ==='
 } catch {
     @{status='failed';error=$_.Exception.Message;finishedUtc=[DateTime]::UtcNow.ToString('o')} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $BuildDirectory 'JSFX_VALIDATION.json')

@@ -39,6 +39,31 @@ void requireFinite(const std::pair<float, float>& y, const char* message) {
 
 
 
+double expectedRecipeValue(std::string_view key,double value) {
+    // Experimental Core now requests M/S; keep the authored transfer style.
+    if(key=="p062") return std::fmod(value,4.)+4.;
+    return value;
+}
+double recipeSmoothstep(double x) { x=std::clamp(x,0.0,1.0);return x*x*(3.0-2.0*x); }
+double expectedSmoothValue(std::string_view key,double value,double adapt,double limiterMix) {
+    if(key=="p033") return 8.0*recipeSmoothstep((adapt-50.0)/50.0);
+    if(key=="p035" || key=="p037" || key=="p052" || key=="p069") return 0.0;
+    if(key=="p053") {
+        const double blend=limiterMix*0.01;
+        const double mix=blend*(0.85+0.15*blend);
+        return -20.0*std::log10(1.0-mix+mix*std::pow(10.0,-1.5/20.0));
+    }
+    return expectedRecipeValue(key,value);
+}
+double expectedPodcastValue(std::string_view key,double value,double adapt) {
+    const double push=recipeSmoothstep(adapt/100.0);
+    if(key=="p009") return 25.0+40.0*push;
+    if(key=="p040") return 10.0+14.0*push;
+    if(key=="p041") return 5.8+4.2*push;
+    if(key=="p052") return 10.0*push;
+    if(key=="p053") return value+0.8*recipeSmoothstep((adapt-50.0)/10.0)*(1.0-recipeSmoothstep((adapt-80.0)/20.0));
+    return expectedRecipeValue(key,value);
+}
 void testSmoothExtendedTrajectory() {
     using Values=OptiLabCoreEngine::ParameterValues;
     const Values low{
@@ -48,7 +73,7 @@ void testSmoothExtendedTrajectory() {
     }, maximum{
 #include "fixtures/SmoothMaximum.inc"
     };
-    require(low.size()==82 && ninety.size()==82 && maximum.size()==82,"Incomplete Smooth endpoint fixture");
+    require(low.size()==optilab_parameters::coreCount+optilab_internal::count-2 && ninety.size()==low.size() && maximum.size()==low.size(),"Incomplete Smooth endpoint fixture");
     OptiLabCore core;
     auto p=OptiLabCore::defaultParameters(OptiLabCore::Mode::SmoothLimiter);
     core.setParameters(p);core.prepare(48000);
@@ -66,7 +91,7 @@ void testSmoothExtendedTrajectory() {
             for(const auto& d:optilab_internal::catalog) if(key==d.key) integer=d.integer;
             double expected=discrete?(weight<0.72?lv:ninety.at(key)):lv+(ninety.at(key)-lv)*weight;
             if(integer) expected=std::round(expected);
-            require(std::abs(actual.at(key)-expected)<1e-9,"Previous Smooth traversal changed below 90%");
+            require(std::abs(actual.at(key)-expectedSmoothValue(key,expected,p.autoAdaptPct,low.at("p039")+(ninety.at("p039")-low.at("p039"))*weight))<1e-9,"Smooth traversal mismatch below 90%");
         }
     }
     // Both directions, including fractional positions around the new handoff.
@@ -76,9 +101,9 @@ void testSmoothExtendedTrajectory() {
         const double x=(adapt-90)/10,weight=x*x*(3-2*x);
         for(const auto& [key,lv]:ninety) {
             const double expected=lv+(maximum.at(key)-lv)*weight;
-            require(std::abs(actual.at(key)-expected)<1e-9,"Smooth extended endpoint or continuous handoff mismatch");
+            require(std::abs(actual.at(key)-expectedSmoothValue(key,expected,adapt,ninety.at("p039")+(maximum.at("p039")-ninety.at("p039"))*weight))<1e-9,"Smooth extended endpoint or continuous handoff mismatch");
         }
-        require(core.latencySamples()==1033,"Smooth extended lookahead changed fixed latency");
+
     }
 }
 
@@ -87,36 +112,104 @@ void testStreamToneCapAndTiming() {
     auto p = OptiLabCore::defaultParameters(OptiLabCore::Mode::StreamPolish);
     core.setParameters(p); core.prepare(48000);
     const auto smooth = [](double x) { x=std::clamp(x,0.0,1.0);return x*x*(3-2*x); };
-    for (int adapt=0;adapt<=100;++adapt) {
+    std::vector<double> positions;
+    for (int i=0;i<=100;++i) positions.push_back(i);
+    for (double a : {0.001, 24.0, 27.999, 28.001, 30.999, 31.001, 31.999, 32.001, 45.58, 45.60, 45.999, 46.001}) positions.push_back(a);
+    for (double adapt : positions) {
         p.autoAdaptPct=adapt;core.setParameters(p);
         const auto v=core.producer_.effectiveParameterValues();
         const double foundation=smooth(double(adapt)/70);
         const double clean=smooth((double(adapt)-70)/14);
         const double push=smooth((double(adapt)-84)/16);
         const double lateToneWithdraw=smooth((double(adapt)-84)/6);
-        const double makeupPrep=smooth((double(adapt)-70)/8);
-        const double pushMakeup=std::pow(push,1.60);
         double presence=adapt<=70 ? 2.3+(2.0-2.3)*foundation : 2+(0.96-2)*clean;
         double brilliance=adapt<=70 ? 3.2+(2.0-3.2)*foundation : 2+(3.12-2)*clean;
         if(adapt>84) { presence*=1-lateToneWithdraw; brilliance*=1-lateToneWithdraw; }
-        const double threshold=adapt<=70 ? -0.8+(-1.4+0.8)*foundation : -1.4+(-3.62+1.4)*push;
-        double output=-2.6;
-        if(adapt<=70) output=0.0+(-2.6-0.0)*foundation;
-        else if(adapt<=84) output=-2.6+(2.25+2.6)*makeupPrep;
-        else output=2.25+(12.0-2.25)*pushMakeup;
-        const double drive=adapt<=70 ? 3.5+(3.2-3.5)*foundation : 3.2+(-7.2-3.2)*push;
+        const double threshold=-0.4*(1.0-smooth((adapt-50.0)/20.0));
+        double output=-2.6*foundation;
+        const double x=std::clamp((adapt-46.0)/38.0,0.0,1.0);
+        const double edge=0.15;
+        const double eased=x<edge?x*x/(2*edge*(1-edge)):x>1-edge?1-(1-x)*(1-x)/(2*edge*(1-edge)):(x-edge/2)/(1-edge);
+        const double middle=0.4*smooth(x)+0.6*eased;
+        const double entryF=smooth(46.0/70.0);
+        const double entryDrive=-0.8+5.0*entryF;
+        const double entryNet=-2.6*entryF+0.75*entryDrive;
+        if(adapt>46 && adapt<=84) {
+            const double protectionDrive=entryDrive+(-6.0-entryDrive)*middle;
+            output=entryNet+(6.0-entryNet)*middle-0.75*std::max(protectionDrive,0.0);
+            require(std::abs(v.at("p048")-protectionDrive)<1e-10,"Stream peak protection drive trajectory mismatch");
+        }
+        else if(adapt>84 && adapt<=90) output=6.0+3.0*smooth((adapt-84.0)/6.0);
+        else if(adapt>90) output=9.0+1.5*smooth((adapt-90.0)/10.0)+0.6*smooth((adapt-90.0)/5.0);
+        double drive=adapt<=70 ? 3.5+(3.2-3.5)*foundation : 3.2+(-7.2-3.2)*push;
+        drive+=5.6*smooth((adapt-86.0)/14.0);
+        const double densityRamp=smooth(adapt/28.0);
+        drive*=densityRamp;
+        if(adapt<=70) {
+            require(std::abs(v.at("p037")-(25.0+59.0*smooth(adapt/32.0)))<1e-10,
+                    "Stream gentle Density authority progression mismatch");
+        }
+        if(adapt<=46) {
+            output=-4.5+4.5*smooth(adapt/31.0)+1.5*smooth(adapt/46.0)
+                -0.75*std::max(-0.8+5.0*foundation,0.0);
+        } else if(adapt<84) output+=(1.5-entryNet)*(1-smooth(x));
+        constexpr double handoff=45.58981979630933;
+        if(adapt<handoff) output-=0.35*smooth((adapt-24.0)/(handoff-24.0));
+        const double lowShaverKeep=adapt<84 ? 1.0-0.25*smooth(adapt/15.0)*(1-smooth(x)) : 1.0;
+        const double shaverWeight=adapt<84?smooth(14.0/30.0)*smooth(x)*(2.0-smooth(x)):smooth((adapt-70.0)/30.0);
+        // Approved 80% anchor weights: peak-control character completes at
+        // 65%, timing and upstream makeup converge at the 80% anchor.
+        const double anchorTiming=adapt<=46.0?0.0:adapt>=80.0?1.0:smooth((adapt-46.0)/34.0);
+        const double anchorPeak=adapt<=46.0?0.0:adapt>=65.0?1.0:smooth((adapt-46.0)/19.0);
+        const double releasedShaver=(100.0-75.0*shaverWeight)*lowShaverKeep;
+        const double anchoredShaver=releasedShaver+(100.0-releasedShaver)*anchorPeak;
+        require(std::abs(core.producer_.effectiveCoreValues().at("c11")-anchoredShaver)<1e-10,
+                "Stream upper saturation participation choreography mismatch");
+        require(std::abs(core.producer_.effectiveCoreValues().at("c41")-anchorTiming)<1e-10
+            && std::abs(core.producer_.effectiveCoreValues().at("c42")-anchorPeak)<1e-10,
+                "Stream approved anchor weights must follow the authored approach");
         require(std::abs(v.at("p042")-presence)<1e-10,"Stream presence choreography mismatch");
         require(std::abs(v.at("p043")-brilliance)<1e-10,"Stream brilliance choreography mismatch");
-        double agc=adapt<=70 ? 56.0+(20.0-56.0)*foundation : 20.0+30.0*smooth((double(adapt)-70)/18);
-        if(adapt<=10) agc=20.0+30.0*smooth(double(adapt)/10);
-        else if(adapt<20) {
-            const double join=56.0-36.0*smooth(20.0/70.0);
-            agc=50.0+(join-50.0)*smooth((double(adapt)-10)/10);
-        }
+        const double agcStart=20.0+15.0*smooth(46.0/50.0);
+        const double agcEnd=35.0+15.0*smooth(14.0/18.0);
+        const double agc=adapt>46 && adapt<84?agcStart+(agcEnd-agcStart)*smooth(x):20.0+15.0*smooth(adapt/50.0)+15.0*smooth((adapt-70.0)/18.0);
+        const auto cv=core.producer_.effectiveCoreValues();
+        require(cv.at("p004")==0.0 && cv.at("c26")==2.0,"Stream phase rotator must be off; LR4 detectors retained");
+        require(cv.at("p006")==1.0 && cv.at("c04")==14.0 && cv.at("c29")==1.0,"Stream subsonic protection must be constant");
+        require(std::abs(cv.at("c08")-(-17.0+3.0*foundation+4.0*push))<1e-10,"Stream AGC target must be continuous");
         require(std::abs(v.at("p009")-agc)<1e-10,"Stream AGC choreography changed");
+        const double top=smooth((adapt-90.0)/10.0);
+        const double bandDrop=adapt<=84 ? 6.0*middle
+            : adapt<=90 ? 6.0+smooth((adapt-84.0)/6.0) : 7.0+top;
+        require(std::abs(cv.at("c37")-bandDrop)<1e-10,"Stream band threshold trajectory");
+        require(std::abs(cv.at("c38")-4.0*top)<1e-10,"Stream low-band relief trajectory");
+        require(std::abs(cv.at("c39")-1.0-0.2*top)<1e-10,"Stream limiter release trajectory");
+        require(std::abs(cv.at("p033")-4.0-20.0*top)<1e-10,"Stream bass clipping trajectory");
+        require(cv.at("c01")==200.0,"Stream AGC crossover must remain at 200 Hz");
+        if(adapt>=46) {
+            const double releasedBlend=adapt<70 ? 60.0*foundation : 60.0;
+            require(std::abs(cv.at("p039")-(releasedBlend+(100.0-releasedBlend)*anchorTiming))<1e-10,
+                    "Stream limiter blend trajectory");
+        }
         require(std::abs(v.at("p069")-threshold)<1e-10,"Stream Final threshold choreography mismatch");
-        require(std::abs(v.at("p053")-output)<1e-10,"Stream Density output choreography mismatch");
+        // p053 follows the released schedule, then the anchor approach blends
+        // it to the approved 6.6 dB makeup by 80% and ramps it upstream of
+        // Final above the anchor.
+        double anchoredOutput=output;
+        if(adapt>46.0) {
+            const double anchorMakeup=adapt<=80.0?6.6:6.6+0.225*(adapt-80.0);
+            anchoredOutput=output+(anchorMakeup-output)*anchorTiming;
+        }
+        require(std::abs(v.at("p053")-anchoredOutput)<1e-10,"Stream Density output choreography mismatch");
+        require(std::abs(cv.at("c40")-std::clamp(-(output+0.75*std::max(v.at("p048"),0.0)),0.0,4.5))<1e-10,"Stream early rounding headroom choreography mismatch");
+        if(adapt<70) require(cv.at("c22")== (adapt<handoff?2.0:3.0),"Stream Classic/LR4 fractional handoff mismatch");
         require(std::abs(v.at("p035")-drive)<1e-10,"Stream Density drive choreography mismatch");
+        const double keep=1.0-smooth((adapt-38.0)/(45.58981979630933-38.0));
+        const double recombExpected=4.0*keep;
+        require(std::abs(v.at("p041")-recombExpected)<1e-10,
+                "Stream recombination fade differs from crossover handoff candidate");
+        require(std::abs(v.at("p052")-2.0*keep)<1e-10,"Stream broadband rounding handoff mismatch");
+        require(std::abs(v.at("p040")-(16.0+8.0*foundation))<1e-10,"Stream multiband clip hold mismatch");
         if(adapt>=70) {
             const double lateHandoff=adapt<=84?0.0:push;
             require(std::abs(v.at("p023")-(3.6+(3.0-3.6)*lateHandoff))<1e-10,
@@ -131,13 +224,14 @@ void testStreamToneCapAndTiming() {
     }
     p.autoAdaptPct=100;core.setParameters(p);
     const auto v=core.producer_.effectiveParameterValues();
-    require(v.at("p035")==-7.2 && v.at("p037")==100 && v.at("p038")==100,
+    constexpr double expectedExtremeDrive = -1.6;
+    require(std::abs(v.at("p035")-expectedExtremeDrive)<1e-10 && v.at("p037")==100 && v.at("p038")==100,
             "Stream 100 controlled Density endpoint changed");
     require(std::abs(v.at("p041"))<1e-10 && std::abs(v.at("p048")+6)<1e-10 && std::abs(v.at("p052"))<1e-10,
             "Stream 100 broad Density nonlinear stages re-enabled");
-    require(v.at("p053")==12 && v.at("p063")==0,
+    require(v.at("p053")==11.1 && v.at("p063")==0,
             "Stream 100 gain staging endpoint changed");
-    require(v.at("p069")==-3.62 && v.at("p079")==0,
+    require(v.at("p069")==0 && v.at("p079")==0,
             "Stream 100 threshold/ceiling endpoint changed");
     require(std::abs(v.at("p042"))<1e-10 && std::abs(v.at("p043"))<1e-10,
             "Stream 100 Presence/Brilliance must be neutral during late Final push");
@@ -151,6 +245,154 @@ void testStreamToneCapAndTiming() {
 
 }
 
+
+// Exercise the real AGC audio path, not a duplicate crossover implementation.
+// Disable only input HPF, AGC authority and post-AGC rounding for the null.
+void testStreamAgcUnityReconstruction() {
+    for (double rate : {44100.0, 48000.0, 96000.0, 192000.0}) {
+        OptiLabCore core;
+        auto p = OptiLabCore::defaultParameters(OptiLabCore::Mode::StreamPolish);
+        core.prepare(rate);
+        for (double adapt : {0.0, 15.0, 28.0, 45.0}) {
+            p.autoAdaptPct = adapt;
+            core.setParameters(p);
+            const auto recipe = core.experimentalEffectiveValues();
+            require(recipe.at("c22")==2.0 && recipe.at("c26")==2.0,
+                    "Stream Classic range must retain independent LR4 detection");
+            auto eng = std::make_unique<OptiLabCoreEngine>();
+            auto ep = OptiLabCoreEngine::defaultParameters(OptiLabCoreEngine::Mode::StreamPolish);
+            for (const auto& [key,value] : recipe) {
+                if (OptiLabCoreEngine::isCoreInternalKey(key)) ep.internalOverrides[key]=value;
+                else if (OptiLabCoreEngine::isParameterSupported(key)) ep.overrides[key]=value;
+            }
+            ep.overrides["p006"]=0.0;
+            ep.overrides["p009"]=0.0;
+            ep.overrides["p021"]=0.0;
+            eng->setParameters(ep);
+            eng->prepare(rate);
+            eng->setOutputTap(OptiLabCoreEngine::OutputTap::AgcTestpoint);
+            for (int i=0;i<4096;++i) {
+                const float l=static_cast<float>(0.31*std::sin(i*0.043)+0.18*std::cos(i*0.71)+(i==0?0.2:0.0));
+                const float r=static_cast<float>(0.2*std::cos(i*0.023)+0.1*std::sin(i*0.47));
+                const auto y=eng->processSample(l,r);
+                require(y.first==l && y.second==r,"Stream Classic AGC failed unity reconstruction");
+            }
+        }
+    }
+}
+
+void testStreamBoundedBassTrajectory() {
+    OptiLabCore core;
+    auto p=OptiLabCore::defaultParameters(OptiLabCore::Mode::StreamPolish);
+    core.setParameters(p);core.prepare(48000);
+    double previous=20;
+    // Fractional sweeps cover the broad 0-70% ramp and its plateau in both directions.
+    for(int direction : {1,-1}) {
+        previous=direction==1?20:50;
+        for(int step=0;step<=10000;++step) {
+            p.autoAdaptPct=(direction==1?step:10000-step)/100.0;
+            core.setParameters(p);
+            const auto v=core.producer_.effectiveCoreValues();
+            const double amount=v.at("p032");
+            require(amount>=20 && amount<=50,"Stream bass authority escaped 20..50 bounds");
+            require(direction*(amount-previous)>=-1e-10,"Stream bass authority reversed direction");
+            // 30 authority points across the 0-70 smoothstep ramp peak at
+            // 30*1.5/70=0.642857 per Auto-Adapt point, or 0.00642857 per 0.01 step.
+            require(std::abs(amount-previous)<0.0065,"Stream bass trajectory has an automation discontinuity");
+            require(p.autoAdaptPct>=70 ? std::abs(amount-50)<1e-10 : amount<50,
+                    "Stream bass maximum must begin at the end of the foundation range");
+
+            previous=amount;
+        }
+    }
+    // Pin representative points so a ceiling or ramp regression cannot pass on bounds alone.
+    const double points[][2]={{0,20},{25,28.746355685131196},{46,41.83860058309038},
+                              {60,48.33819241982508},{70,50},{100,50}};
+    for(const auto& point : points) {
+        p.autoAdaptPct=point[0];
+        core.setParameters(p);
+        const double amount=core.producer_.effectiveCoreValues().at("p032");
+        require(std::abs(amount-point[1])<1e-10,"Stream bass 50% curve representative point mismatch");
+    }
+}
+
+
+void testStreamStereoWidthTrajectory() {
+    OptiLabCore core;
+    auto p=OptiLabCore::defaultParameters(OptiLabCore::Mode::StreamPolish);
+    core.setParameters(p);core.prepare(48000);
+    double previous=100;
+    for(int direction : {1,-1}) {
+        previous=direction==1?100:150;
+        for(int step=0;step<=10000;++step) {
+            p.autoAdaptPct=(direction==1?step:10000-step)/100.0;
+            core.setParameters(p);
+            const auto v=core.producer_.effectiveCoreValues();
+            const double width=v.at("p054");
+            require(width>=100 && width<=150,"Stream stereo width escaped 100..150 bounds");
+            require(direction*(width-previous)>=-1e-10,"Stream stereo width reversed direction");
+            // 50 width points across the 0-50% smoothstep ramp peak at
+            // 50*1.5/50=1.5 per Auto-Adapt point, or 0.015 per 0.01 step.
+            require(std::abs(width-previous)<0.016,"Stream stereo width has an automation discontinuity");
+            require(p.autoAdaptPct>=50 ? std::abs(width-150)<1e-10 : width<150,
+                    "Stream stereo width must hold its maximum from the halfway point");
+
+            previous=width;
+        }
+    }
+    const double points[][2]={{0,100},{25,125},{50,150},{70,150},{100,150}};
+    for(const auto& point : points) {
+        p.autoAdaptPct=point[0];
+        core.setParameters(p);
+        const double width=core.producer_.effectiveCoreValues().at("p054");
+        require(std::abs(width-point[1])<1e-10,"Stream stereo width representative point mismatch");
+    }
+}
+
+
+void testStreamTransientControlTrajectory() {
+    OptiLabCore core;
+    auto p=OptiLabCore::defaultParameters(OptiLabCore::Mode::StreamPolish);
+    core.setParameters(p);core.prepare(48000);
+    double previous=-0.4;
+    for(int direction : {1,-1}) {
+        previous=direction==1?-0.4:0.0;
+        for(int step=0;step<=10000;++step) {
+            p.autoAdaptPct=(direction==1?step:10000-step)/100.0;
+            core.setParameters(p);
+            const auto v=core.producer_.effectiveCoreValues();
+            const double threshold=v.at("p069");
+            require(threshold<=1e-10 && threshold>=-0.4-1e-10,
+                    "Stream final threshold escaped its authored anchor bounds");
+            require(direction*(threshold-previous)>=-1e-10,
+                    "Stream final threshold reversed direction");
+            // 0.4 dB over 20 Adapt points, zero slope at each anchor.
+            require(std::abs(threshold-previous)<0.00031,
+                    "Stream final threshold has an automation discontinuity");
+
+            previous=threshold;
+        }
+    }
+    const double points[][2]={{0,-0.4},{25,-0.4},{50,-0.4},{70,0.0},{100,0.0}};
+    for(const auto& point : points) {
+        p.autoAdaptPct=point[0];
+        core.setParameters(p);
+        const double threshold=core.producer_.effectiveCoreValues().at("p069");
+        require(std::abs(threshold-point[1])<1e-10,
+                "Stream final threshold representative point mismatch");
+    }
+    // Transient/notes separation is engaged across the board at the authored
+    // maximum setting value; the 100% endpoint already carried it.
+    for(const double adapt : {0.0, 13.37, 25.0, 49.999, 50.0, 50.001, 70.0, 84.0, 100.0}) {
+        p.autoAdaptPct=adapt;
+        core.setParameters(p);
+        const double shape=core.producer_.effectiveCoreValues().at("p036");
+        const double t=adapt/100.0;
+        require(std::abs(shape-100.0*t*t*(3.0-2.0*t))<1e-10,
+                "Stream Shape must sweep the full range");
+    }
+
+}
 
 void testPodcastUpperTarget() {
     using Target=std::pair<const char*,double>;
@@ -173,7 +415,7 @@ void testPodcastUpperTarget() {
         const auto values=core.producer_.effectiveParameterValues();
         const auto* expected=point==0?lower:point==1?middle:upper;
         for(std::size_t i=0;i<46;++i)
-            require(std::abs(values.at(expected[i].first)-expected[i].second)<1e-10,
+            require(std::abs(values.at(expected[i].first)-expectedPodcastValue(expected[i].first,expected[i].second,p.autoAdaptPct))<1e-10,
                     "Podcast endpoint differs from authored public processing value");
         require(values.at("p002")==4,"Podcast endpoint changed independent Input Drive");
     }
@@ -188,14 +430,14 @@ void testPodcastUpperTarget() {
 void testPodcastSwitchBoundaries() {
     OptiLabCore core;auto p=OptiLabCore::defaultParameters(OptiLabCore::Mode::PodcastLeveler);
     core.setParameters(p);core.prepare(48000);
-    for(double adapt:{0.,20.,32.,33.,49.999,50.,50.001,69.999,70.,70.001,89.999,90.,90.001,100.,90.001,90.,89.999,70.001,70.,69.999,50.,33.,32.,20.,0.}) {
+    for(double adapt:{0.,20.,32.,33.,49.999,50.,50.001,59.999,60.,60.001,69.999,70.,70.001,89.999,90.,90.001,100.,90.001,90.,89.999,70.001,70.,69.999,60.001,60.,59.999,50.,33.,32.,20.,0.}) {
         p.autoAdaptPct=adapt;core.setParameters(p);
         const auto v=core.producer_.effectiveParameterValues();
         require(v.at("p080")==double(adapt<90?0:1),"Podcast top-filter switch is stale");
-        require(core.producer_.effectiveCoreValues().at("c22")==double(adapt<70?2:(adapt<90?3:4)),
-                "Podcast crossover must use LR8 at 90% and above in both directions");
-        require(v.at("p009")==10 || adapt>20,"Podcast AGC amount rises before its authored stage");
-        require(core.latencySamples()==301,"Podcast automation changed reported latency");
+        require(core.producer_.effectiveCoreValues().at("c22")==4.0,"Podcast Density must remain LR8");
+        require(core.producer_.effectiveCoreValues().at("c26")==2.0,"Podcast AGC must remain LR4");
+        require(std::abs(v.at("p009")-expectedPodcastValue("p009",0,adapt))<1e-10,"Podcast AGC trajectory incorrect");
+
         for(int i=0;i<1024;++i)requireFinite(core.processSample(float(.2*std::sin(i*.13)),-.1f),"Podcast switch emitted nonfinite audio");
     }
 }
@@ -257,40 +499,43 @@ void testLiveUpdatesAllocateNothing() {
     }
 }
 
-void checkCompensation(double rate,int mode,int adapt) {
+void checkActualLatency(double rate,int mode,int adapt) {
     OptiLabCore core;auto p=OptiLabCore::defaultParameters(static_cast<OptiLabCore::Mode>(mode));
     p.autoAdaptPct=adapt;core.setParameters(p);core.prepare(rate);
-    if(rate==48000) require(core.latencySamples()==std::size_t(mode==0?648:mode==1?301:1033),
-                           "Fixed 48 kHz mode latency changed");
+
     OptiLabCorePipeline raw;raw.setParameters(core.producer_.parameters());raw.prepare(rate);raw.reset();
-    require(raw.latencySamples()<=core.latencySamples(),"Internal latency exceeds reported target");
-    const auto delay=core.compensationDelay_;
-    require(raw.latencySamples()+delay==core.latencySamples(),"Compensation target mismatch");
+    require(raw.latencySamples()==core.latencySamples(),"Engine latency differs from reported latency");
     std::vector<std::pair<float,float>> reference(core.latencySamples()+2048);
     bool nonzero=false;
+    std::size_t first=reference.size();
     for(std::size_t i=0;i<reference.size();++i) {
-        const float x=float(.4*std::sin(i*2*3.141592653589793*997/rate));
+        const float x=float(.2*std::cos(i*2*3.141592653589793*997/rate));
         reference[i]=raw.processSample(x,-.7f*x);
         const auto actual=core.processSample(x,-.7f*x);
-        const auto expected=i>=delay?reference[i-delay]:std::pair<float,float>{0.f,0.f};
-        require(actual==expected,"Compensated Core differs from raw processor plus delay");
-        requireFinite(actual,"Non-finite compensated output");nonzero|=actual.first!=0 || actual.second!=0;
+        const auto expected=reference[i];
+        require(actual==expected,"Core differs from raw processor");
+        requireFinite(actual,"Non-finite output");nonzero|=actual.first!=0 || actual.second!=0;
+        if(first==reference.size() && (std::abs(actual.first)>1e-8f || std::abs(actual.second)>1e-8f)) first=i;
     }
-    require(nonzero,"Compensation test never emerged from latency");
+    require(nonzero,"Latency test never emerged from latency");
+    if(first!=core.latencySamples()) {
+        std::cerr << "onset rate=" << rate << " mode=" << mode << " adapt=" << adapt << " expected=" << core.latencySamples() << " actual=" << first << '\n';
+        require(false,"Actual signal onset differs from reported latency");
+    }
     if(mode==1 && adapt==0) {
         const auto values=core.producer_.effectiveParameterValues();
         for(const auto& [key,value]:core.podcast_.low)
             if(key!="p001" && key!="p002" && values.contains(key))
-                require(std::abs(values.at(key)-value)<1e-10,"Podcast low authored public state changed");
+                require(std::abs(values.at(key)-expectedPodcastValue(key,value,0))<1e-10,"Podcast low authored public state changed");
     }
 }
 
-void testLatencyCompensation() {
+void testActualLatency() {
     for(int mode=0;mode<3;++mode) for(int adapt=0;adapt<=100;++adapt)
-        checkCompensation(48000,mode,adapt);
+        checkActualLatency(48000,mode,adapt);
     for(double rate:{8000.,11025.,44100.,96000.,192000.,384000.,768000.})
         for(int mode=0;mode<3;++mode) for(int adapt:{0,50,70,88,100})
-            checkCompensation(rate,mode,adapt);
+            checkActualLatency(rate,mode,adapt);
 }
 
 void testSupportedRateEdges() {
@@ -309,6 +554,33 @@ void testSupportedRateEdges() {
     }
 }
 
+void testPreparedValidation() {
+    OptiLabCorePipeline p;
+    auto initial=p.parameters(); initial.overrideInputTrim=true;
+    p.setParameters(initial); p.prepare(48000);
+    const auto values=p.effectiveCoreValues();
+    const auto preset=initial.preset;
+    p.setPreparedParameters(preset,values,0.0);
+    p.setPreparedParameters(preset,values,1.0e6);
+    require(p.parameters().p002==18.0 && p.effectiveParameterValues().at("p002")==18.0,
+            "Prepared fast drive path failed to clamp");
+    auto invalid=values;
+    invalid["c22"]=std::numeric_limits<double>::quiet_NaN();
+    auto previous=p.effectiveCoreValues();
+    p.setPreparedParameters(preset,invalid,-6.0);
+    require(p.parameters().p002==18.0 && p.effectiveCoreValues()==previous,
+            "Invalid prepared batch partially changed state");
+    invalid["c22"]=1.e100;
+    p.setPreparedParameters(preset,invalid,-6.0);
+    require(p.parameters().p002==18.0 && p.effectiveCoreValues()==previous,
+            "Extreme private integer was accepted");
+    p.setPreparedParameters(preset,values,std::numeric_limits<double>::infinity());
+    require(p.effectiveCoreValues()==previous,"Nonfinite drive changed state");
+    p.setPreparedParameters(preset,values,-1.0e6);
+    require(p.parameters().p002==-18.0 && p.effectiveParameterValues().at("p002")==-18.0,
+            "Negative prepared drive failed to clamp");
+}
+
 void testEveryModeAndEndpoint() {
     constexpr double rate = 48000.0;
     const std::array<OptiLabCore::Mode, 3> modes{
@@ -321,13 +593,13 @@ void testEveryModeAndEndpoint() {
         auto p = OptiLabCore::defaultParameters(mode);
         core.setParameters(p);
         core.prepare(rate);
-        const auto fixedLatency = core.latencySamples();
-        require(fixedLatency > 0, "Mode latency unexpectedly zero");
+        const auto initialLatency = core.latencySamples();
+        require(initialLatency > 0, "Mode latency unexpectedly zero");
 
         for (double adapt : {0.0, 1.0, 25.0, 50.0, 70.0, 95.0, 100.0}) {
             p.autoAdaptPct = adapt;
             core.setParameters(p);
-            require(core.latencySamples() == fixedLatency, "Auto-Adapt changed fixed mode latency");
+
             for (int i = 0; i < 4096; ++i) {
                 const float a = static_cast<float>(0.32 * std::sin(2.0 * 3.141592653589793 * 997.0 * i / rate));
                 const float b = static_cast<float>(0.21 * std::sin(2.0 * 3.141592653589793 * 173.0 * i / rate));
@@ -395,6 +667,33 @@ void testResetAndInterleavedDeterminism() {
     }
 }
 
+// Lowering the knee must not turn a sustained two-note signal into a
+// succession of false transients. Also require useful isolated-peak activity.
+void testEarlyShaverSustainedGuard() {
+    constexpr double sr=48000.0, pi=3.14159265358979323846;
+    for (double adapt : {0.0,5.0,10.0,15.0,20.0}) {
+        for (bool pulse : {false,true}) {
+            OptiLabCore core;
+            auto p=OptiLabCore::defaultParameters(OptiLabCore::Mode::StreamPolish);
+            p.autoAdaptPct=adapt; p.inputDriveDb=6.0;
+            core.setParameters(p); core.prepare(sr);
+            for (int i=0; i<static_cast<int>(sr*6); ++i) {
+                if (i==static_cast<int>(sr*2)) core.setExperimentalMetricsEnabled(true);
+                const double t=i/sr;
+                const double pos=(std::fmod(t,0.43)-0.12)/0.0006;
+                const float x=static_cast<float>(pulse ? 0.35*std::sin(2*pi*330*t)+0.6*std::exp(-pos*pos)
+                    : 0.48*std::sin(2*pi*440*t)+0.43*std::sin(2*pi*697*t));
+                requireFinite(core.processSample(x,x), "Nonfinite early Stream output");
+            }
+            const auto m=core.experimentalFinalMetrics();
+            require(m.inputEnergy>0.0,"Missing shaver test signal");
+            const double ratio=m.acceptedDeltaEnergy/m.inputEnergy;
+            require(pulse ? ratio>1e-7 : ratio<1e-6,
+                    pulse ? "Early Stream shaver ignored isolated peaks" : "Early Stream shaver distorted sustained two-tone waveform");
+        }
+    }
+}
+
 void testSanitization() {
     OptiLabCore core;
     core.prepare(48000.0);
@@ -410,8 +709,13 @@ void testSanitization() {
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
     try {
+        if(argc==2 && std::string(argv[1])=="--latency-only") {
+            testActualLatency();
+            std::cout << "408 latency configurations passed\n";
+            return 0;
+        }
         const auto& catalogue = optilab_parameters::catalog;
         require(catalogue.size() == 48, "Numbered parameter catalogue changed");
         for (const auto& item : catalogue) {
@@ -420,15 +724,21 @@ int main() {
         }
         testSmoothExtendedTrajectory();
         testStreamToneCapAndTiming();
+        testStreamAgcUnityReconstruction();
+        testStreamBoundedBassTrajectory();
+        testStreamStereoWidthTrajectory();
+        testStreamTransientControlTrajectory();
         testPodcastUpperTarget();
         testPodcastSwitchBoundaries();
         testBidirectionalParameterUpdates();
         testLiveUpdatesAllocateNothing();
-        testLatencyCompensation();
+        testActualLatency();
         testSupportedRateEdges();
+        testPreparedValidation();
         testEveryModeAndEndpoint();
         testModeSwitchFlushesOldAudio();
         testResetAndInterleavedDeterminism();
+        testEarlyShaverSustainedGuard();
         testSanitization();
         std::cout << "OptiLab Core behavior regression: PASS\n";
         return 0;
@@ -438,3 +748,4 @@ int main() {
         return 1;
     }
 }
+
