@@ -40,7 +40,11 @@ jobs:
       - name: Verify packaging tests
         run: python3 -m unittest discover -s tests -p 'test_macos_packaging.py'
       - name: Build universal plug-ins, test and package
-        run: bash BUILD_MACOS.sh
+        run: |
+          bash BUILD_MACOS.sh
+          cd build-macos/release
+          mv OptiLab-Core-1.7.0-macOS-Universal-Development.dmg OptiLab-Core-1.7.0-macOS-Universal.dmg
+          shasum -a 256 OptiLab-Core-1.7.0-macOS-Universal.dmg > SHA256SUMS.txt
       - name: Install packaged plug-ins and validate Audio Unit
         run: |
           set -euo pipefail
