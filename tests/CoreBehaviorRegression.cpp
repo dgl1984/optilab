@@ -184,7 +184,9 @@ void testStreamToneCapAndTiming() {
         require(std::abs(cv.at("c37")-bandDrop)<1e-10,"Stream band threshold trajectory");
         require(std::abs(cv.at("c38")-4.0*top)<1e-10,"Stream low-band relief trajectory");
         require(std::abs(cv.at("c39")-1.0-0.2*top)<1e-10,"Stream limiter release trajectory");
-        require(std::abs(cv.at("p033")-4.0-20.0*top)<1e-10,"Stream bass clipping trajectory");
+        require(std::abs(cv.at("p033")-4.0-36.0*top)<1e-10,"Stream bass clipping trajectory");
+        require(cv.at("p034")<=20.0+1e-10,"Stream bass clip density must not exceed 20%");
+        if(adapt==100.0) require(std::abs(cv.at("p034")-20.0)<1e-10,"Stream endpoint bass clip density");
         require(cv.at("c01")==200.0,"Stream AGC crossover must remain at 200 Hz");
         if(adapt>=46) {
             const double releasedBlend=adapt<70 ? 60.0*foundation : 60.0;

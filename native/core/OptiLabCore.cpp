@@ -1000,7 +1000,8 @@ void OptiLabCore::interpolateInto(Values& dst,const Values& lo,const Values& hi,
             dst["p039"] = 85.0 + 15.0 * upper;
             dst["c38"] = 4.0 * upper;
             dst["c39"] = 1.0 + 0.2 * upper;
-            dst["p033"] = 4.0 + 20.0 * upper;
+            dst["p033"] = 4.0 + 36.0 * upper;
+            dst["p034"] = dst.at("p034") + (20.0 - dst.at("p034")) * upper;
         }
         dst["p035"] += 5.6 * smoothstep(clamp((adapt - 86.0) / 14.0, 0.0, 1.0));
         // The hotter Density feed makes the existing M/S shaver work harder.
@@ -1037,19 +1038,10 @@ void OptiLabCore::interpolateInto(Values& dst,const Values& lo,const Values& hi,
         // drive that already contributes ordinary gain. c40 is private.
         dst["c40"] = clamp(-(dst.at("p053") + 0.75 * std::max(dst.at("p048"), 0.0)), 0.0, 4.5);
 
-        // Approved 80% anchor (private December 1 research). Below 46% the
-        // released behavior is untouched; from there the anchor authority
-        // rises to the approved 80% state and holds it. One crossover bank,
-        // existing Density cells only: the slower compressor cell timing,
-        // serial event branch, deeper event shaver, and the musical release
-        // decoupled from the Density threshold drive. Two staged weights
-        // carry the approach: the anchor's peak-control character (event
-        // shaver depth, serial event source, shaver acceptance and guard
-        // thresholds, limiter-fork mix) establishes first so the anchor's
-        // density reduction develops while upstream gain is still rising;
-        // the cell timing, lookahead timing and upstream makeup converge at
-        // the 80% anchor. Upstream makeup ramps above the anchor instead of
-        // re-introducing the earlier final-threshold push.
+        // Staged Stream timing and peak-control weights. The serial event
+        // source and Final shaver controls establish first; the low-band
+        // timing, lookahead and upstream makeup converge at 80%. Upstream
+        // makeup continues to rise above that point.
         const double anchorWeight = adapt <= 46.0 ? 0.0
             : adapt >= 80.0 ? 1.0
             : smoothstep((adapt - 46.0) / 34.0);

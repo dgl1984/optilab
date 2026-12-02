@@ -1,7 +1,7 @@
-OptiLab Core 1.7 development build manifest
+OptiLab Core 1.7 build manifest
 
-Windows: BUILD_WINDOWS.bat -> BUILD_WINDOWS.ps1, build-windows-x64/ and build-windows-x86/, dist-native/ after CTest passes.
-Mac: BUILD_MACOS.sh -> scripts/fetch-macos-deps.py, scripts/stage_macos.py, scripts/package_macos.py; build-macos/ and build-macos/release/.
+Windows: BUILD_WINDOWS.bat -> BUILD_WINDOWS.ps1, build-windows-x64/ and build-windows-x86/, dist-native/ after CTest passes; -ReleasePackage creates dist-release/.
+Mac: BUILD_MACOS.sh -> scripts/fetch-macos-deps.py, scripts/stage_macos.py, scripts/package_macos.py; build-macos/ and build-macos/release/; --release creates final-named disk image.
 Both paths use the single native 1.7 engine; staging verifies OPTILAB_NATIVE_ENGINE_REVISION:INTERNAL=1.7.
 Public CTest targets are defined in native/CMakeLists.txt; optional maintainer fixtures are separate. JSFX validation remains a companion-specific release gate, not a native release dependency.
 Generated dependencies, build trees, logs, binaries and private maintainer material are not public source. SOURCE_MANIFEST.sha256 records the source package files.

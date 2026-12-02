@@ -12,21 +12,21 @@ OptiLab Core is a free, accessible broadcast and mastering processor from Lanes 
 
 [**Published downloads**](https://github.com/dgl1984/optilab/releases) · [**Read the user guide**](docs/USER_GUIDE.md)
 
-## Version 1.7.0 — release review candidate
+## Version 1.7.0
 
 The 1.7 native engine revises the final processing and the three mode recipes while keeping the familiar three-control interface. Stream develops toward stronger musical broadcast loudness, Podcast emphasizes automatic voice leveling and separated bands, and Smooth Limiter responds to input drive without automatic loudness makeup.
 
-This is a development candidate, not a public 1.7 release. See the [current notes](RELEASE_NOTES.md), [change history](CHANGELOG.md), and [user guide](docs/USER_GUIDE.md).
+Version 1.7.0 returns to the original Auto-Adapt philosophy: progressively coordinated processing rather than a crossfade between separate effects. See the [current notes](RELEASE_NOTES.md), [change history](CHANGELOG.md), and [user guide](docs/USER_GUIDE.md).
 
 ## Formats
 
 | Format | Platform and status |
 |---|---|
-| VST3 and CLAP | Windows 64-bit; native development build |
-| Winamp-compatible DSP | Windows 32-bit; native development build |
-| foobar2000 | Windows 32-bit and 64-bit; native development build |
-| Audio Unit, VST3, CLAP | macOS universal candidate; 10 native tests passed, host/VoiceOver acceptance pending |
-| JSFX | Included in the Windows review ZIP; numerical validation passed, post-port REAPER acceptance pending |
+| VST3 and CLAP | Windows 64-bit |
+| Winamp-compatible DSP | Windows 32-bit |
+| foobar2000 | Windows 32-bit and 64-bit |
+| Audio Unit, VST3, CLAP | macOS 12 or later, universal Apple Silicon and Intel; see Mac availability notes |
+| JSFX | REAPER companion; distributed separately from native builds |
 
 ## Modes and controls
 
@@ -49,7 +49,7 @@ For practical guidance on the controls, the three voicings, and how Auto-Adapt c
 - **Winamp-compatible hosts:** copy `dsp_optilab_core.dll` to the host's DSP plugin folder. The classic DSP interface expects integer PCM, not 32-bit floating-point samples.
 - **foobar2000:** install `foo_optilab_core-1.7.0.fb2k-component` through **Preferences > Components**. The installer selects the appropriate architecture; do not copy the archive or a loose DLL into `user-components`.
 
-- **JSFX:** the included source ports the approved native engine and preserves existing slider/session meanings. See [JSFX notes and validation](docs/JSFX.md) before testing this unpublished candidate.
+- **JSFX:** the included source ports the approved native engine and preserves existing slider/session meanings. See [JSFX notes and validation](docs/JSFX.md) for installation and compatibility details.
 
 ## First use
 
@@ -71,7 +71,7 @@ Winamp-compatible hosts and foobar2000 use native Windows settings dialogs.
 
 ## Build from source
 
-See [Windows build instructions](docs/BUILDING.md) and [macOS build instructions](docs/MACOS.md). Run `BUILD_WINDOWS.bat` to build the new native Windows engine and stage verified native artifacts in `dist-native`. Run `bash BUILD_MACOS.sh` on a Mac to attempt the universal native build. Neither installs anything automatically. The current JSFX candidate passed thorough numerical validation; post-port host and realtime performance acceptance remain pending. Native and companion publication may be approved separately. See [TESTING.md](TESTING.md) for the public verification contract and the [release procedure](RELEASING.md) for validation and publication requirements.
+See [Windows build instructions](docs/BUILDING.md) and [macOS build instructions](docs/MACOS.md). Run `BUILD_WINDOWS.bat` to build the new native Windows engine and stage verified native artifacts in `dist-native`. Run `bash BUILD_MACOS.sh` on a Mac to build the universal native formats. Neither installs anything automatically. The JSFX companion has a separate numerical and host validation procedure. Native Windows, Mac and companion downloads may be made available separately. See [TESTING.md](TESTING.md) for the public verification contract and the [release procedure](RELEASING.md) for validation and publication requirements.
 
 ## License and contact
 
@@ -80,4 +80,4 @@ See [LICENSE](LICENSE), [NOTICE](NOTICE), and [third-party notices](Licenses/THI
 Donations: https://paypal.me/dgl1984
 Contact: info@lanesaudio.com
 
-The combined Windows review ZIP includes JSFX for local REAPER testing; native-only development staging remains unchanged.
+Download availability is determined by the published release assets, not by the formats present in the source tree.

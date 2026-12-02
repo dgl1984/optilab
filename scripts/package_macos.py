@@ -30,7 +30,7 @@ PLUGIN_BUNDLES = (
     (MACOS_CLAP_NAME, "/Library/Audio/Plug-Ins/CLAP", "CLAP plug-in"),
     (MACOS_AU_NAME, "/Library/Audio/Plug-Ins/Components", "Audio Unit plug-in (Logic, GarageBand)"),
 )
-DISK_IMAGE_ITEMS = ("docs", "licenses", "LICENSE", "NOTICE", "BUILD_STATUS.txt", "CHANGELOG.md", "RELEASING.md", "TESTING.md")
+DISK_IMAGE_ITEMS = ("docs", "Licenses", "LICENSE", "NOTICE", "BUILD_STATUS.txt", "CHANGELOG.md", "RELEASING.md", "TESTING.md", "README.md", "RELEASE_NOTES.md")
 INSTALLER_NAME = "Install OptiLab Core.pkg"
 IDENTIFIER = "com.lanesaudio.optilabcore"
 MINIMUM_MACOS = "12.0"
@@ -117,6 +117,7 @@ def main() -> int:
     ap.add_argument("--portable", type=Path, required=True, help="Staged release directory from stage_macos.py.")
     ap.add_argument("--output-dir", type=Path, required=True, help="Directory for the .dmg and SHA256SUMS.txt.")
     ap.add_argument("--version", required=True, help="OptiLab Core version, e.g. 1.2.0.")
+    ap.add_argument("--release", action="store_true", help="Stage final-named artifacts after maintainer acceptance.")
     args = ap.parse_args()
 
     portable = args.portable.resolve()
@@ -133,7 +134,10 @@ def main() -> int:
 
     output_dir = args.output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    image = output_dir / f"OptiLab-Core-{args.version}-macOS-Universal-Development.dmg"
+    suffix = "" if args.release else "-Development"
+    image = output_dir / f"OptiLab-Core-{args.version}-macOS-Universal{suffix}.dmg"
+    if image.exists():
+        die("Move existing disk image aside before packaging.")
 
     with tempfile.TemporaryDirectory(prefix="optilabcore-product-") as td:
         work = Path(td)
@@ -176,8 +180,6 @@ def main() -> int:
             else:
                 shutil.copy2(source, volume / name)
 
-        if image.exists():
-            image.unlink()
         run("hdiutil", "create", "-volname", volume.name, "-srcfolder", str(volume),
             "-format", "UDZO", "-imagekey", "zlib-level=9", "-ov", str(image))
 

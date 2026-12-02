@@ -5,6 +5,12 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 [[ "$(uname -s)" == Darwin ]] || { echo 'This build requires macOS.' >&2; exit 1; }
 BUILD="$ROOT/build-macos"
+PACKAGE_ARGS=()
+if [[ $# -eq 1 && "$1" == --release ]]; then
+  PACKAGE_ARGS=(--release)
+elif [[ $# -ne 0 ]]; then
+  echo 'Usage: bash BUILD_MACOS.sh [--release]' >&2; exit 2
+fi
 exec > >(tee "$ROOT/BUILD_MACOS_LOG.txt") 2>&1
 [[ ! -e "$BUILD/portable" && ! -e "$BUILD/release" ]] || { echo 'Move previous portable and release output aside first.' >&2; exit 1; }
 python3 scripts/fetch-macos-deps.py
@@ -22,5 +28,5 @@ done
 VERSION=$(sed -nE 's/^project\(optilab_core VERSION ([0-9]+\.[0-9]+\.[0-9]+).*$/\1/p' native/CMakeLists.txt)
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 python3 scripts/stage_macos.py --build "$BUILD"
-python3 scripts/package_macos.py --portable "$BUILD/portable" --output-dir "$BUILD/release" --version "$VERSION"
-echo "Mac native development packages ready in $BUILD/release. Nothing installed."
+python3 scripts/package_macos.py --portable "$BUILD/portable" --output-dir "$BUILD/release" --version "$VERSION" ${PACKAGE_ARGS[@]+"${PACKAGE_ARGS[@]}"}
+echo "Mac native packages ready in $BUILD/release. Nothing installed."

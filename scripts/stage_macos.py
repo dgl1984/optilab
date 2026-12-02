@@ -9,7 +9,7 @@ MACOS_CLAP_NAME = "OptiLab Core.clap"
 NAMES = (MACOS_AU_NAME, MACOS_VST3_NAME, MACOS_CLAP_NAME)
 
 def validate_public_tree(root):
-    expected = set(NAMES) | {"docs", "licenses", "LICENSE", "NOTICE", "BUILD_STATUS.txt", "CHANGELOG.md", "RELEASING.md", "TESTING.md"}
+    expected = set(NAMES) | {"docs", "Licenses", "LICENSE", "NOTICE", "BUILD_STATUS.txt", "CHANGELOG.md", "RELEASING.md", "TESTING.md", "README.md", "RELEASE_NOTES.md"}
     if {p.name for p in root.iterdir()} != expected:
         raise ValueError("Unexpected staged package contents")
     for name in NAMES:
@@ -33,21 +33,19 @@ def main():
     artifacts = build / "OptiLabCoreJuce_artefacts/Release"
     for fmt, name in zip(("AU", "VST3", "CLAP"), NAMES):
         shutil.copytree(artifacts / fmt / name, stage / name, symlinks=True)
-    shutil.copytree(source / "Licenses", stage / "licenses")
+    shutil.copytree(source / "Licenses", stage / "Licenses")
     juce = source / "native/third_party/JUCE"
-    shutil.copy2(juce / "LICENSE.md", stage / "licenses/JUCE_LICENSE.md")
+    shutil.copy2(juce / "LICENSE.md", stage / "Licenses/JUCE_LICENSE.md")
     shutil.copy2(juce / "modules/juce_audio_processors_headless/format_types/VST3_SDK/LICENSE.txt",
-                 stage / "licenses/VST3_SDK_LICENSE.txt")
-    (stage / "docs").mkdir()
-    for name in ("USER_GUIDE.md", "MACOS.md", "JSFX.md", "MACOS_PORTING.md", "CLAP_ACCESSIBILITY.md"):
-        shutil.copy2(source / "docs" / name, stage / "docs" / name)
-    (stage / "BUILD_STATUS.txt").write_text("1.7 native development build; JSFX excluded from native staging pending post-port companion acceptance. Host, accessibility and Mac validation required.\n", encoding="utf-8")
-    for name in ("LICENSE", "NOTICE", "CHANGELOG.md", "RELEASING.md", "TESTING.md"):
+                 stage / "Licenses/VST3_SDK_LICENSE.txt")
+    shutil.copytree(source / "docs", stage / "docs")
+    (stage / "BUILD_STATUS.txt").write_text("1.7 native universal build; JSFX distributed separately. Native CTest and both architecture checks are required by BUILD_MACOS.sh.\n", encoding="utf-8")
+    for name in ("LICENSE", "NOTICE", "CHANGELOG.md", "RELEASING.md", "TESTING.md", "README.md", "RELEASE_NOTES.md"):
         shutil.copy2(source / name, stage / name)
     for name in NAMES:
         resources = stage / name / "Contents/Resources"
         resources.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(stage / "licenses", resources / "licenses")
+        shutil.copytree(stage / "Licenses", resources / "licenses")
         for item in ("LICENSE", "NOTICE"):
             shutil.copy2(stage / item, resources / item)
     validate_public_tree(stage)

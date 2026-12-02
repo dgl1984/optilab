@@ -1,11 +1,12 @@
 param(
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '..\dist-source'),
-    [switch]$Candidate
+    [switch]$Candidate,
+    [switch]$Release
 )
 
 $ErrorActionPreference = 'Stop'
-if (-not $Candidate) {
-    throw 'Release staging remains disabled pending acceptance. Use -Candidate only to prepare source for local review.'
+if ([bool]$Candidate -eq [bool]$Release) {
+    throw 'Specify exactly one of -Candidate (local review) or -Release (maintainer-approved local release staging).'
 }
 $Root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)

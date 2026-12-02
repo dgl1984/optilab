@@ -1,6 +1,6 @@
 # JSFX companion
 
-This unpublished candidate ports the listening-approved Recovery21 native engine, including fractional Auto-Adapt interpolation, the stacked musical limiters, reconstruction-aware delivery and settings-dependent latency. Its public sliders and graphical interface are preserved from 1.6. The integrated candidate passed thorough numerical parity: 324 coordinator states and 1,302 audio comparisons including legacy session recall. The validation record identifies the exact native and JSFX source hashes. Actual REAPER host and realtime performance acceptance remain separate companion-specific release gates; they do not block a native-only release.
+The companion ports the listening-approved 1.7 native engine, including fractional Auto-Adapt interpolation, the stacked musical limiters, reconstruction-aware delivery and settings-dependent latency. Its public sliders and graphical interface are preserved from 1.6. The December 2 candidate passed the standard numerical parity run: 324 coordinator states, 705 audio comparisons and 27 legacy session-recall cases. The validation harness records the exact native and JSFX source hashes. The recorded native and JSFX hashes match this source; subsequent release-note edits did not change the processing code. Actual REAPER host and realtime performance acceptance remain separate companion-specific release gates; they do not block a native-only release.
 
 Copy the file to the `Effects` folder in the REAPER resource directory. In
 REAPER, use **Options > Show REAPER resource path in explorer/finder** to find
@@ -36,8 +36,8 @@ possible input or host.
 
 ## Release acceptance
 
-The maintainer reports that all REAPER tests passed before this audit, and the native sound has listening approval across all three modes. This is pre-audit acceptance, not a new test of the JSFX port. Verify the port in REAPER with saved 1.6 projects, keyboard and screen reader, live automation, playback, rendering, realtime CPU/dropouts and changing PDC as described in [the release procedure](../RELEASING.md). The candidate metadata remains marked unreleased until publication is approved. As in the native adapter, unsupported rates outside 8–768 kHz bypass processing and report zero latency.
+The maintainer reports that all REAPER tests passed before this audit, and the native sound has listening approval across all three modes. This is pre-audit acceptance, not a new test of the JSFX port. Verify the port in REAPER with saved 1.6 projects, keyboard and screen reader, live automation, playback, rendering, realtime CPU/dropouts and changing PDC as described in [the release procedure](../RELEASING.md). Publish the companion only after its separate acceptance checks pass. As in the native adapter, unsupported rates outside 8â€“768 kHz bypass processing and report zero latency.
 
-## Combined review package
+## Distribution
 
-The Windows combined review ZIP includes the companion at its existing `Effects/optilab_core.jsfx` location for local testing. Its metadata remains marked unreleased. The integrated Stream coordinator and engine changes are covered by the numerical parity gate; REAPER host behavior and realtime CPU still need testing before publication. Private validation logs and research data are kept outside the distributable source and Windows ZIP.
+The source package includes `Effects/optilab_core.jsfx`; Windows and Mac native binary packages omit it. The integrated Stream coordinator and engine changes are covered by the numerical parity gate; verify REAPER host behavior and realtime CPU before companion publication. Private validation logs and research data are kept outside the distributable source and Windows ZIP.

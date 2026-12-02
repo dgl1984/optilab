@@ -1,12 +1,12 @@
 # OptiLab Core on macOS
 
-Universal AU, VST3 and CLAP support on Apple Silicon and Intel (macOS 12 or later) is retained as a 1.7 development requirement. The existing 1.6 accessible editor and host identities must be preserved. No Mac 1.7 build or VoiceOver acceptance is claimed here.
+OptiLab Core targets universal AU, VST3 and CLAP on Apple Silicon and Intel (macOS 12 or later). The existing accessible editor and host identities are preserved. The supplied Mac build report records 10 passing native tests and both executable slices; actual host and VoiceOver acceptance remain to be confirmed before Mac publication.
 
 ## Build
 
 Install Xcode command-line tools, CMake 3.22+ and Python 3, then run `bash BUILD_MACOS.sh` from the source root. The entry point uses the pinned archive dependency fetcher, builds the universal bundles, runs CTest and verifies both executable slices with lipo. It stages the bundles and builds a development DMG/PKG in `build-macos/release`. Staging refuses an existing portable directory; move the old staging/release directories aside before rerunning. No installation happens automatically.
 
-The Mac development installer contains AU, VST3 and CLAP only, not the separately validated JSFX companion. Signing defaults to ad hoc for bundles and an unsigned installer. Optional Developer ID and notarization settings are documented in `scripts/package_macos.py`. The development artifact is not a public release. The installer restarts the AudioComponentRegistrar process to refresh Audio Unit discovery.
+The Mac development installer contains AU, VST3 and CLAP only, not the separately validated JSFX companion. Signing defaults to ad hoc for bundles and an unsigned installer. Optional Developer ID and notarization settings are documented in `scripts/package_macos.py`. The default build produces a development disk image. After Mac host, accessibility and licensing acceptance, use `bash BUILD_MACOS.sh --release` to produce a publication-ready disk image; nothing is published automatically. The installer restarts the AudioComponentRegistrar process to refresh Audio Unit discovery.
 
 ## Install and use after a successful build
 

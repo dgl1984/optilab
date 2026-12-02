@@ -1,27 +1,25 @@
 # Releasing OptiLab Core
 
-1.7 is an unpublished release review candidate. Use evidence for the exact candidate source and distinguish pre-audit host acceptance from acceptance of the new JSFX port. Keep archived checkpoints outside the public tree. The current `scripts/package-public-source.ps1` permits local review staging only with `-Candidate`; its default release path remains disabled. The native Windows build has no public-release branch. Re-enable audited publication tooling only after the gates applicable to the specific release artifact are satisfied and the maintainer authorizes publication. Native formats are the first release priority; JSFX acceptance is companion-specific. A Windows native release may be approved independently of the Mac and JSFX artifacts; do not advertise unvalidated formats as released. Do not remove notices, licenses or historical contributor credits.
+The maintainer has approved the 1.7.0 sound. Keep the tested DSP, native wrappers, accessible editor, parameter IDs and saved-state formats frozen unless a reproduced defect requires a correction. Release preparation is not publication. Windows native, macOS native and JSFX companion artifacts may be published independently.
 
-## Source and documentation gates
+## Acceptance checklist
 
-Restart the coding audit after each correction. Review initialization, DSP state and realtime allocations, wrappers, host state, build scripts and packaging from the beginning. Keep private research, tuning interfaces not required by Core, fixtures, recordings and generated artifacts out of the public package. Review README, release notes, user guide, testing, build and accessibility documents together; verify local links and version strings. Keep the historical changelog distinct from current release claims.
+- Native Windows: build x64 and Win32, including both foobar2000 architectures and Winamp x86; run CTest. Verify host playback, offline rendering, project recall, latency changes, automation, CPU and keyboard/screen-reader behavior. Preserve the maintainer's listening approval; recheck if audio code changes.
+- Mac: build universal AU/VST3/CLAP; verify both slices, run CTest, check actual hosts, validators and VoiceOver (see [Mac checklist](docs/MACOS_PORTING.md)). Prior universal-build results are not host acceptance.
+- JSFX: run `VALIDATE_JSFX.bat -Thorough` against final source and retain the generated validation JSON. Confirm saved projects, playback, automation, screen-reader access, transport/PDC and realtime CPU in REAPER. Do not bundle the companion in native-only downloads. Source includes the companion, but its presence does not announce a separately supported companion binary/download.
+- Before distributing JUCE-built binaries, confirm and document a licensing route compatible with the intended distribution and the project's Apache-2.0 with Commons Clause terms. Retained notices alone do not establish entitlement. Do not change project licensing without the maintainer's approval.
 
-The 1.6 accessible GUI is the protected baseline. Preserve editor source, layout, focus, keyboard shortcuts, labels, parameter ranges/IDs and saved-state format. Do not alter the GUI for DSP cleanup. Any necessary accessibility fix requires a reproduced issue, explicit review and real-host regression checks. Settings-dependent latency must be correctly reported.
+## Stage artifacts locally
 
-## Native release gates
+Once applicable checks and licensing are confirmed:
 
-Build all Windows formats with the same new engine, both foobar2000 architectures and Winamp x86 included. Run CTest, extended DSP/peak/latency/allocation tests, CPU measurements, and listening across all three modes. Test in actual hosts including native dialogs and uninterrupted playback. Verify automation, project recall, rate changes, latency reporting, offline rendering and instance lifecycle. Run actual screen-reader and keyboard tests. Keep a working fallback binary for unattended playback.
+- Windows: `BUILD_WINDOWS.bat -ReleasePackage` builds and tests both architectures, stages native formats and creates a versioned ZIP plus checksum in `dist-release`. Without the switch it only stages `dist-native` for local use. Use `-Clean` to rebuild from scratch.
+- Mac: `bash BUILD_MACOS.sh --release` builds, tests and packages the universal native formats under `build-macos/release`. Use the default command for local development packages. Document signing/notarization status; unsigned or ad hoc builds may require extra Gatekeeper steps. Set Developer ID and notarization credentials when available.
+- Source: `powershell -ExecutionPolicy Bypass -File scripts/package-public-source.ps1 -Release` creates a versioned source ZIP from the explicit allowlist and verifies its contents. `-Candidate` remains available for local review staging. Choose an empty output directory using `-OutputDirectory` when restaging. Both switches stage locally only.
+- JSFX: after its acceptance checks, distribute the exact tested `Effects/optilab_core.jsfx` alongside applicable project license and notices. Retain its separate checksum and validation evidence.
 
-For the Mac native release, build universal AU/VST3/CLAP from the same engine and verify both slices, test actual host use, validators and VoiceOver against 1.6. Record what was and was not executed. See [Mac checklist](docs/MACOS_PORTING.md). Mac remains a required project deliverable, but unvalidated Mac artifacts must not be included in a Windows-only release.
+The release switches are explicit maintainer attestations that the applicable manual checks have been completed; they cannot run host/accessibility checks or determine license entitlement. No script publishes or installs anything automatically.
 
-## Separate JSFX companion gates
+## Final publication
 
-The integrated candidate passed thorough numerical parity against the native engine. Any later source change requires validation against its exact bytes. For a JSFX release, verify coordinator, audio, latency and legacy-state tests against the exact candidate, retaining the existing harness and tolerances. Test saved 1.6 projects, keyboard and screen reader, live automation, transport, playback, offline rendering, multiple instances, PDC resynchronization and realtime CPU/dropouts in REAPER. The observed headless CPU cost is a reason to require actual-host testing. JSFX remains out of native-only staging and must not be published until its own host acceptance and release approval. This does not hold native publication.
-
-## Packaging and publication
-
-Before distributing JUCE-built binaries, confirm and document a JUCE licensing route that permits the intended distribution under the project's terms. The maintainer requested retention of the 1.6 licensing assets; those assets are retained. No confirmed JUCE entitlement was supplied during this audit. Copying JUCE and VST3 SDK notices is necessary but does not itself resolve licensing.
-
-After the applicable gates are approved, stage the approved native Windows ZIP and/or Mac universal installer with documentation, licenses and checksums. Stage JSFX separately after its own gates pass, or include it in a combined package only after approval. Preserve the previous published release and distinguish companion availability from native availability. Inspect architecture and plugin bundles, verify hashes and archive CRCs, and audit public source staging. Tag the exact tested source and publish only with maintainer approval. No automatic publication is implied by the development scripts. Recheck downloads against the approved hashes. Keep the prior release accessible.
-
-A combined private review ZIP may include the JSFX before companion host acceptance for audition only. This does not authorize public distribution.
+Audit the source allowlist, verify hashes and archive integrity, and keep private research, recordings, optional maintainer fixtures, generated artifacts and validation logs outside public source. Record the exact approved source and artifact hashes; tag the tested source and upload only approved formats to the release page. Distinguish available formats from those still in validation. Keep the previous published release available and recheck uploaded download hashes. Preserve all historical credits and notices.

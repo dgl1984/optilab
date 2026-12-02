@@ -21,9 +21,9 @@ class PackagingTests(unittest.TestCase):
                 binary = root / name / "Contents/MacOS/OptiLab Core"
                 binary.parent.mkdir(parents=True)
                 binary.write_bytes(b"test")
-            for name in ("docs", "licenses"):
+            for name in ("docs", "Licenses"):
                 (root / name).mkdir()
-            for name in ("LICENSE", "NOTICE", "CHANGELOG.md", "BUILD_STATUS.txt", "RELEASING.md", "TESTING.md"):
+            for name in ("LICENSE", "NOTICE", "CHANGELOG.md", "BUILD_STATUS.txt", "RELEASING.md", "TESTING.md", "README.md", "RELEASE_NOTES.md"):
                 (root / name).write_text("test")
             validate_public_tree(root)
             (root / "Effects").mkdir()

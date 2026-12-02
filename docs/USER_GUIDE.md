@@ -20,13 +20,13 @@ This guide starts with getting Core into your host, then walks through the inter
 
 ### Install the format your host uses
 
-For Apple Silicon and Intel Macs running macOS 12 or later, see [Mac build and installation status](MACOS.md) for AU, VST3 and CLAP. The 1.7 Mac build and VoiceOver acceptance are still to be verified. The following copy instructions are for Windows. VST3 and CLAP are 64-bit; the Winamp-compatible DSP is 32-bit. The foobar2000 component includes both 32-bit and 64-bit versions. The JSFX candidate runs inside REAPER and ports the approved 1.7 native engine; its numerical validation and REAPER host acceptance must be checked against the final release source. The classic Winamp DSP interface expects integer PCM, not floating-point PCM.
+For Apple Silicon and Intel Macs running macOS 12 or later, see [Mac build and installation status](MACOS.md) for AU, VST3 and CLAP. A universal 1.7 Mac build passed native tests and architecture checks; actual host and VoiceOver acceptance must be confirmed separately. The following copy instructions are for Windows. VST3 and CLAP are 64-bit; the Winamp-compatible DSP is 32-bit. The foobar2000 component includes both 32-bit and 64-bit versions. The JSFX companion runs inside REAPER and ports the 1.7 native engine while retaining its existing slider and session meanings. Check the published downloads for companion availability. The classic Winamp DSP interface expects integer PCM, not floating-point PCM.
 
 - **VST3:** copy the complete `OptiLab Core.vst3` bundle into your host's VST3 location, normally `C:\Program Files\Common Files\VST3`, then rescan. Keep the bundle together.
 - **CLAP:** copy `OptiLab Core.clap` into your host's CLAP location, such as `%LOCALAPPDATA%\Programs\Common\CLAP`, then rescan. If you are replacing the pre-1.5 CLAP, read the [upgrade note](../CHANGELOG.md#clap-upgrade-note) first.
 - **Winamp-compatible DSP:** close the host, copy `dsp_optilab_core.dll` into its DSP plugin folder, restart it, and select OptiLab Core in its DSP settings. The folder depends on the host.
 - **foobar2000:** install `foo_optilab_core-1.7.0.fb2k-component` through **Preferences > Components**, restart when prompted, then add OptiLab Core under **Preferences > Playback > DSP Manager**. Do not unpack the component and copy a DLL manually.
-- **JSFX candidate (separate from native-only staging):** in REAPER, choose **Options > Show REAPER resource path in explorer/finder**, copy `Effects/optilab_core.jsfx` into that directory's `Effects` folder, then find Core in the FX browser. See the [JSFX notes](JSFX.md) for saved-session differences.
+- **JSFX (separate from native-only staging):** in REAPER, choose **Options > Show REAPER resource path in explorer/finder**, copy `Effects/optilab_core.jsfx` into that directory's `Effects` folder, then find Core in the FX browser. See the [JSFX notes](JSFX.md) for saved-session differences.
 
 ### Your first listen
 

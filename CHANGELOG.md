@@ -11,7 +11,8 @@ Version 1.7 returns to that philosophy while building upon many of the improveme
 ### Stream polish
 
 - Improved automatic leveling, with a smoother progression from light processing to a fuller broadcast sound.
-- Restored and improved adaptive bass processing.
+- Restored and improved adaptive bass processing, with better control of low-frequency peaks and less excessive deep-bass boost on speech.
+- Cleaner sustained vocals and speech at higher processing intensities, while preserving percussion impact.
 - Better handling of bright or harsh recordings without sacrificing clarity.
 - Greater consistency across music, speech and mixed programming.
 
@@ -34,6 +35,7 @@ Formerly known as Podcast Leveler, this mode has been extensively reworked.
 
 - Redesigned final output processing for cleaner results, particularly when Core is driven hard.
 - Processing efficiency and stability improvements.
+- Updated the REAPER JSFX version with the processing improvements introduced in 1.7.
 
 ### Development and acknowledgments
 

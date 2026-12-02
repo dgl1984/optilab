@@ -4,7 +4,7 @@ Requirements: Windows 10 or later; Visual Studio 2022 C++ tools and Windows SDK;
 
 Run `BUILD_WINDOWS.bat` from the root. It builds VST3/CLAP x64, Winamp x86, foobar2000 x86/x64 and CLI/test targets, runs CTest and stages artifacts in `dist-native`. The batch uses incremental builds; run `BUILD_WINDOWS.bat -Clean` for a clean build. Nothing installs automatically. The transcript is `BUILD_WINDOWS_LOG.txt`; previous transcripts are in `validation-logs/`.
 
-The native package is an audition build, not a public release. JSFX is deliberately excluded from native-only staging. The integrated JSFX companion passed thorough numerical parity; post-port REAPER host and realtime performance acceptance remain pending. For direct CMake builds, use a fresh build directory. See [testing](../TESTING.md) and [release gates](../RELEASING.md).
+The default native staging is for local use. After applicable host, accessibility and licensing acceptance, run `BUILD_WINDOWS.bat -ReleasePackage` to create a versioned Windows native ZIP and SHA-256 checksum in `dist-release`. The switch attests that the maintainer has completed those acceptance checks; nothing is uploaded. JSFX is deliberately excluded from native-only staging. The integrated JSFX companion passed thorough numerical parity; REAPER host and realtime performance acceptance are separate requirements. For direct CMake builds, use a fresh build directory. See [testing](../TESTING.md) and [release gates](../RELEASING.md).
 
 CLI: after configuration, build `optilab-core-cli` and run without arguments for usage. It preserves input frame count by flushing reported processing latency and removing the delay at the front; it does not add an indefinite filter tail.
 

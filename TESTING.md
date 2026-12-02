@@ -34,7 +34,7 @@ A passing CTest run means the tested public contracts pass for the tested candid
 
 ## 2. JSFX parity and state validation
 
-The companion ports the approved Recovery21 native engine. Run the unchanged harness against this source; the release evidence records the tested source hashes and results. Headless parity does not establish post-port REAPER accessibility or playback acceptance.
+The companion ports the 1.7 native engine. Run the unchanged harness against this source; the validation script records the tested source hashes and results. Headless parity does not establish post-port REAPER accessibility or playback acceptance.
 
 On Windows, run:
 

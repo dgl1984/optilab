@@ -13,4 +13,4 @@
 - Licenses/: dependency notices.
 - maintainer/: optional fixture-dependent review regressions and scripts, excluded from the public-source archive.
 
-Dependencies, build trees, validation logs, and staged artifacts are generated locally and excluded from version control. `dist-native` holds Windows native development staging; `build-macos/release` holds Mac development packaging. Public release and public-source staging remain gated; the development tree refuses public-source packaging until parity and source-boundary review are complete.
+Dependencies, build trees, validation logs, and staged artifacts are generated locally and excluded from version control. `dist-native` holds Windows native development staging; `build-macos/release` holds Mac development packaging. The source packager uses an explicit allowlist and verifies archive contents. Release packaging is opt-in; see RELEASING.md.

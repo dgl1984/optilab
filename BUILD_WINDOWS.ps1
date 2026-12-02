@@ -1,7 +1,8 @@
 param(
     [switch]$Incremental,
     [switch]$Clean,
-    [switch]$RequireMaintainerTests
+    [switch]$RequireMaintainerTests,
+    [switch]$ReleasePackage
 )
 Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop
 Import-Module Microsoft.PowerShell.Archive -ErrorAction Stop
@@ -11,6 +12,7 @@ if ($Clean) { $Incremental = $false }
 $Root = [IO.Path]::GetFullPath($PSScriptRoot)
 $Log = Join-Path $Root 'BUILD_WINDOWS_LOG.txt'
 $Dist = Join-Path $Root 'dist-native'
+$ReleaseDist = Join-Path $Root 'dist-release'
 $EngineFlag = '-UOPTILAB_EXPERIMENTAL_UNIFIED_FINAL'
 $ExtraTargets = @('optilab-delivery-audit','optilab-foobar-engine-regression','optilab-experimental-hybrid-controls','optilab-experimental-planner-timing','optilab-foobar-engine-recipe')
 $x64 = Join-Path $Root 'build-windows-x64'
@@ -38,7 +40,10 @@ function Run([string]$label,[string]$exe,[string[]]$commandArguments) {
     if ($exitCode -ne 0) { throw "$label failed with exit code $exitCode" }
 }
 try {
-    Step 'OptiLab Core next-release validation'
+    Step 'OptiLab Core 1.7 validation'
+    if ($ReleasePackage -and (Test-Path -LiteralPath $ReleaseDist)) {
+        throw 'Move previous dist-release output aside before creating a release archive.'
+    }
     Write-Host "Source: $Root"
     Write-Host "Engine: native 1.7 (single implementation)"
     if (Test-Path -LiteralPath $Dist) { Remove-Item -LiteralPath $Dist -Recurse -Force }
@@ -98,14 +103,45 @@ try {
     Copy-Item -LiteralPath (Join-Path $Juce 'modules\juce_audio_processors_headless\format_types\VST3_SDK\LICENSE.txt') -Destination (Join-Path $Stage 'Licenses\VST3_SDK_LICENSE.txt')
     & (Join-Path $Root 'scripts\package-foobar2000.ps1') -BuildDirectoryX64 $x64 -BuildDirectoryWin32 $x86 -Configuration 'Release' -OutputDirectory $Stage
     if (-not (Test-Path -LiteralPath (Join-Path $Stage ("foo_optilab_core-{0}.fb2k-component" -f $Version)))) { throw 'Missing foobar package' }
-    @('OptiLab Core 1.7 native development checkpoint','Single native 1.7 engine','x64 and Win32 native CTest suites passed','JSFX post-port host/release acceptance pending; omitted','Nothing installed automatically') | Set-Content -LiteralPath (Join-Path $Stage 'BUILD_STATUS.txt') -Encoding ASCII
+    @('OptiLab Core 1.7 native build','Single native 1.7 engine','x64 and Win32 native CTest suites passed','JSFX distributed separately; omitted','Nothing installed automatically') | Set-Content -LiteralPath (Join-Path $Stage 'BUILD_STATUS.txt') -Encoding ASCII
     $hashLines = Get-ChildItem -LiteralPath $Stage -Recurse -File | Sort-Object FullName | ForEach-Object {
         $rel = $_.FullName.Substring($Stage.Length + 1).Replace('\','/')
         "{0}  {1}" -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(),$rel
     }
     $hashLines | Set-Content -Encoding ASCII -LiteralPath (Join-Path $Stage 'SHA256SUMS.txt')
     Move-Item -LiteralPath $Stage -Destination $Dist
-    Write-Host '=== PASS: NATIVE DEVELOPMENT BUILD ==='
+    if ($ReleasePackage) {
+        Step 'Stage versioned native release ZIP (maintainer-approved local staging)'
+        New-Item -ItemType Directory -Path $ReleaseDist | Out-Null
+        $archive = Join-Path $ReleaseDist ("OptiLab-Core-{0}-Windows.zip" -f $Version)
+        Compress-Archive -Path (Join-Path $Dist '*') -DestinationPath $archive -CompressionLevel Optimal
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $zip = [IO.Compression.ZipFile]::OpenRead($archive)
+        try {
+            $expected = @{}
+            Get-ChildItem -LiteralPath $Dist -Recurse -File | ForEach-Object {
+                $expected[$_.FullName.Substring($Dist.Length + 1).Replace('\','/')] = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+            }
+            $seen = @{}
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try {
+                foreach ($entry in $zip.Entries) {
+                    $name = $entry.FullName.Replace('\','/')
+                    if ($name.EndsWith('/')) { continue }
+                    if ($seen.ContainsKey($name) -or -not $expected.ContainsKey($name)) { throw "Unexpected archive entry: $name" }
+                    $stream = $entry.Open()
+                    try { $actual = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','') }
+                    finally { $stream.Dispose() }
+                    if ($actual -ne $expected[$name]) { throw "Archive hash mismatch: $name" }
+                    $seen[$name] = $true
+                }
+                if ($seen.Count -ne $expected.Count) { throw 'Archive payload count mismatch.' }
+            } finally { $sha.Dispose() }
+        } finally { $zip.Dispose() }
+        ("{0}  {1}" -f (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant(),[IO.Path]::GetFileName($archive)) | Set-Content -Encoding ASCII (Join-Path $ReleaseDist 'SHA256SUMS.txt')
+        Write-Host "Release archive: $archive"
+    }
+    Write-Host '=== PASS: NATIVE BUILD ==='
     Write-Host "Native artifacts: $Dist"
     return
 

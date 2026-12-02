@@ -862,18 +862,28 @@ std::pair<double, double> OptiLabCoreEngine::processFoundationGuard(
             const double fu = ratioDb(fastUseful, fastMid);
             const double sd = ratioDb(slowDeep, slowMid);
             const double su = ratioDb(slowUseful, slowMid);
+            // Stream restoration only: useful bass can qualify a deep-bass
+            // deficiency when the spectrum is strongly tilted toward body.
+            // Keep the original ratios for body restoration and all cut decisions.
+            double fdb = fd, sdb = sd;
+            if (params.mode == Mode::StreamPolish) {
+                const double fw = 0.5 * smoothstep01((fu - fd - 5.0) / 7.0);
+                const double sw = 0.5 * smoothstep01((su - sd - 5.0) / 7.0);
+                if (fw > 0.0) fdb = ratioDb(fastDeep + fw * fastUseful, fastMid);
+                if (sw > 0.0) sdb = ratioDb(slowDeep + sw * slowUseful, slowMid);
+            }
             slowDeepRatioDb = sd;
             slowUsefulRatioDb = su;
 
             fastDeepBoostDb = (
-                4.0 * smoothstep01((-6.2 - fd) / 2.8) +
-                3.0 * smoothstep01((-9.0 - fd) / 7.0) +
-                0.7 * smoothstep01((-16.0 - fd) / 8.0)
+                4.0 * smoothstep01((-6.2 - fdb) / 2.8) +
+                3.0 * smoothstep01((-9.0 - fdb) / 7.0) +
+                0.7 * smoothstep01((-16.0 - fdb) / 8.0)
             ) * f.boostScale;
             slowDeepBoostDb = (
-                4.0 * smoothstep01((-6.2 - sd) / 2.8) +
-                3.0 * smoothstep01((-9.0 - sd) / 7.0) +
-                0.7 * smoothstep01((-16.0 - sd) / 8.0)
+                4.0 * smoothstep01((-6.2 - sdb) / 2.8) +
+                3.0 * smoothstep01((-9.0 - sdb) / 7.0) +
+                0.7 * smoothstep01((-16.0 - sdb) / 8.0)
             ) * f.boostScale;
             fastUsefulBoostDb = (
                 3.5 * smoothstep01((-0.35 - fu) / 1.65) +
@@ -1796,14 +1806,12 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     agcGainAttack = std::exp(-1.0 / (sampleRate * 0.030));
     agcRelease = std::exp(-1.0 / (sampleRate * (0.080 + p016 * 0.085)));
     agcReleaseSlow = std::exp(-1.0 / (sampleRate * (0.240 + p016 * 0.150)));
-    // Approved 80% Stream anchor: the existing Density compressor cells run
-    // up to 4x slower (1.2/2.4/1.8 ms become 4.8/9.6/7.2 ms at full anchor
-    // authority), following the anchor weight so lower Auto-Adapt keeps the
-    // released cell timing. Release sides and thresholds are untouched.
+    // Slow only the low-band attacks as Stream intensity rises (1.2 to
+    // 4.8 ms). The upper bands retain their faster peak-control timing.
     const double streamAnchorAttackScale = 1.0 + 3.0 * streamAnchorWeight;
     bandAttack = std::exp(-1.0 / (sampleRate * 0.0012 * streamAnchorAttackScale));
-    upperBandAttack = std::exp(-1.0 / (sampleRate * 0.0024 * streamAnchorAttackScale));
-    upperMidBandAttack = std::exp(-1.0 / (sampleRate * 0.0018 * streamAnchorAttackScale));
+    upperBandAttack = std::exp(-1.0 / (sampleRate * 0.0024));
+    upperMidBandAttack = std::exp(-1.0 / (sampleRate * 0.0018));
     bandRelease = std::exp(-1.0 / (sampleRate * (0.035 + p016 * 0.035)));
     bandReleaseSlow = std::exp(-1.0 / (sampleRate * (0.100 + p016 * 0.080)));
     const double lowBandReleaseBase = std::exp(-1.0 / (sampleRate * (0.060 + p016 * 0.055)));
@@ -1974,7 +1982,8 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
         : adaptiveBassCoupling;
     foundationGuard.boostScale = adaptiveBassBoostCurve(boostCoupling);
     foundationGuard.cutAuthority = adaptiveBassCutCurve(adaptiveBassCoupling);
-    foundationGuard.link = clamp(p029 * 0.01, 0.0, 1.0);
+    // Independent Stream bass restoration; Density keeps its separate coherence setting.
+    foundationGuard.link = params.mode == Mode::StreamPolish ? 0.0 : clamp(p029 * 0.01, 0.0, 1.0);
     foundationGuard.withdrawAuthority = foundationGuard.cutAuthority;
     adaptTopDetAttack = std::exp(-1.0 / (sampleRate * 0.360));
     adaptTopDetRelease = std::exp(-1.0 / (sampleRate * 2.800));
@@ -2588,20 +2597,14 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
 
             std::array<double, 6> limiterProcessedL{};
             std::array<double, 6> limiterProcessedR{};
-            // Approved 80% Stream anchor: the existing event limiter is fed
-            // by the compressor output (serial) as peak-control authority
-            // rises, and the existing band shaver deepens from 35% toward
-            // its approved 75% mix. The shaver depth completes with the
-            // anchor timing (c41) so the anchor's peak depth arrives as the
-            // slower cell timing and upstream makeup converge; the serial
-            // source and shaver gates open with the peak-control weight.
-            // Existing cells only; no added lookahead.
-            const double eventShaveAmount = 0.35 + 0.40 * streamAnchorWeight_;
+            // The event limiter moves toward a serial compressor feed as
+            // peak-control authority rises. Keep the band shaver at its
+            // auditioned 35% mix to protect sustained material.
+            const double eventShaveAmount = 0.35;
             std::array<double, 6> eventSourceL{};
             std::array<double, 6> eventSourceR{};
             if (streamAnchorPeakControlWeight_ >= 1.0) {
-                // Full anchor authority: identical to the approved candidate
-                // render (serial feed), not a blended approximation.
+                // Full anchor authority: use the serial compressor feed.
                 eventSourceL = compProcessedL;
                 eventSourceR = compProcessedR;
             } else if (streamAnchorPeakControlWeight_ > 0.0) {
