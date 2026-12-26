@@ -1,8 +1,8 @@
-name: macOS 1.7 Candidate
+name: macOS 2.0 Candidate
 
 on:
   push:
-    branches: [candidate/core-1.7-dec02]
+    branches: [candidate/core-2.0-optimized]
   workflow_dispatch:
 
 permissions:
@@ -32,11 +32,14 @@ jobs:
         run: python3 -m unittest discover -s tests -p 'test_macos_packaging.py'
       - name: Build universal plug-ins, test and package
         run: |
-          bash BUILD_MACOS.sh --release
+          sw_vers
+          uname -m
+          xcodebuild -version
+          bash BUILD_MACOS.sh
       - name: Install packaged plug-ins and validate Audio Unit
         run: |
           set -euo pipefail
-          hdiutil attach build-macos/release/OptiLab-Core-*-macOS-Universal.dmg -mountpoint "$RUNNER_TEMP/optilab" -nobrowse
+          hdiutil attach build-macos/release/OptiLab-Core-*-macOS-Universal-Development.dmg -mountpoint "$RUNNER_TEMP/optilab" -nobrowse
           sudo installer -pkg "$RUNNER_TEMP/optilab/Install OptiLab Core.pkg" -target /
           hdiutil detach "$RUNNER_TEMP/optilab"
           codesign --verify --strict --deep '/Library/Audio/Plug-Ins/Components/OptiLab Core.component'
@@ -52,7 +55,7 @@ jobs:
           "$RUNNER_TEMP/pluginval/pluginval.app/Contents/MacOS/pluginval" --strictness-level 5 --validate '/Library/Audio/Plug-Ins/VST3/OptiLab Core.vst3' 2>&1 | tee build-macos/pluginval.log
       - uses: actions/upload-artifact@v7
         with:
-          name: OptiLab-Core-macOS-Universal
+          name: OptiLab-Core-2.0.0-macOS-Candidate
           path: build-macos/release/*
           if-no-files-found: error
       - uses: actions/upload-artifact@v7

@@ -7,7 +7,7 @@ Version 2.0 marks a substantial change in the way Core processes audio since 1.6
 - **Stream polish:** a gentler starting point, restored adaptive bass, coordinated leveling, smoother introduction of multiband processing and peak rounding with Airwindows PurestDrive. Higher settings retain the more assertive broadcast sound.
 - **Podcast / Talk Radio:** a reworked approach to leveling speech, controlling bass and restoring clarity. This mode now prioritizes the sound over the original minimum-latency design.
 - **Smooth Limiter:** revised musical peak control and shared final delivery protection, from gentle limiting to more aggressive processing.
-- **Across Core:** processing efficiency and stability work, plus an updated REAPER JSFX companion. Special thanks to Gianluca for the extensive native performance optimization.
+- **Across Core:** processing efficiency and stability work, plus an updated REAPER JSFX companion. Special thanks to [Gianluca Apollaro (@GianlucaApollaro)](https://github.com/GianlucaApollaro) for the extensive native performance optimization.
 
 ## Upgrading from 1.6
 

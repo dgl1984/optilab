@@ -2,7 +2,7 @@
 
 ## 2.0.0
 
-December 26 native performance optimization: substantially reduced CPU use while retaining the established tuning, controls and saved states. Thanks to Gianluca for his profiling and optimization work.
+December 26 native performance optimization: substantially reduced CPU use while retaining the established tuning, controls and saved states. Thanks to [Gianluca Apollaro (@GianlucaApollaro)](https://github.com/GianlucaApollaro) for his profiling and optimization work.
 
 December 21 Windows rebuild. Native Smooth Limiter skips neutral six-band processing in the public recipe. Input Drive automation reuses the current recipe while mode and Auto-Adapt stay fixed. Tuning, parameter IDs and saved settings are unchanged.
 
