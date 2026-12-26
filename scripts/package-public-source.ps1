@@ -47,7 +47,7 @@ while ($ancestor) {
     $ancestor = Split-Path -Path $ancestor -Parent
 }
 
-# Reviewed Recovery21 source boundary: explicit files, never recursive copies.
+# Reviewed public source boundary: explicit files, never recursive copies.
 # Update this list only alongside source-boundary review and packaging tests.
 $publicFiles = @(
     '.gitattributes',
@@ -59,6 +59,7 @@ $publicFiles = @(
     'CONTRIBUTING.md',
     'Effects/optilab_core.jsfx',
     'LICENSE',
+    'Licenses/AIRWINDOWS_LICENSE.txt',
     'Licenses/CLAP_HELPERS_LICENSE.txt',
     'Licenses/CLAP_JUCE_EXTENSIONS_LICENSE.txt',
     'Licenses/CLAP_LICENSE.txt',
@@ -104,6 +105,7 @@ $publicFiles = @(
     'native/engine/OptiLabStereoEnhancer.h',
     'native/engine/OptiLabStereoType.h',
     'native/engine/OptiLabUnifiedGainPlanner.h',
+    'native/engine/OptiLabFeedbackClipper.h',
     'native/plugins/foobar2000/FoobarCoreParameterAdapter.h',
     'native/plugins/foobar2000/OptiLabFoobar2000.cpp',
     'native/plugins/foobar2000/OptiLabFoobar2000.rc',
@@ -196,9 +198,6 @@ foreach ($requiredTest in @('CorePublicRegression.cpp','WavFileTest.cpp','Winamp
 }
 
 $forbiddenText = @(
-    'BeefyStreamBroadcast',
-    'EventMultibandLimiterClipper',
-    'SmoothMasteringLimiter',
     'APPENDED FINAL HYBRID',
     'Candidate-distortion burden',
     'Orban algorithm',
@@ -211,7 +210,7 @@ foreach ($pattern in $forbiddenText) {
     if ($hit) { throw "Development-only source marker found in public package: $pattern" }
 }
 
-$forbiddenEngineText = @('OptiLabProducer','ProducerCore','Service+')
+$forbiddenEngineText = @('Service+')
 foreach ($pattern in $forbiddenEngineText) {
     $hit = Get-ChildItem -LiteralPath (Join-Path $Stage 'native') -Recurse -File |
         Where-Object { $_.Extension -in @('.cpp','.h','.def','.txt') } |

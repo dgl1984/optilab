@@ -2,7 +2,7 @@
 // Internal native gain planner; each instance applies one stereo-linked gain.
 // The native Final uses two musical-only instances, followed by the separate
 // reconstruction-aware delivery limiter. The optional reconstruction path
-// below is retained for isolated planner research, not used in Core playback.
+// below is available to standalone tests, not used in Core playback.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -25,9 +25,9 @@ public:
   audio_.assign(n,{});
   if(s_.useReconstruction) demands_.assign(n,1.);
   ceiling_=std::pow(10.,s_.ceilingDb/20.);
-  // Existing musical reference margin is preserved for reproducibility.
+  // Default musical headroom; Smooth overrides this target.
   musicalTarget_=ceiling_*std::pow(10.,-0.65/20.);
-  // Existing delivery nominal guard; this is detector headroom, NOT certification.
+  // Delivery detector headroom does not certify true-peak compliance.
   safetyTarget_=ceiling_*std::pow(10.,-0.25/20.);
   drive_=std::pow(10.,s_.driveDb/20.);
   release_=1./std::max(1.,s_.releaseMs*fs_/1000.);
@@ -36,7 +36,7 @@ public:
   div1_=fs_>130000.?32:fs_>65000.?16:8;
   fastHistory_.assign(std::size_t(std::ceil(1.2e-3*fs_/div1_))+1,1.);
   slowHistory_.assign(18,1.);
-  // Delivery reference: 64-tap eight-phase Hann windowed sinc (experimental alternative).
+  // Standalone reconstruction detector: 64-tap eight-phase Hann-windowed sinc.
   if(s_.useReconstruction) for(int p=0;p<8;++p){ double sum=0.;for(int k=0;k<64;++k){
     double t=k-31.-p/8.;
     double sinc=std::abs(t)<1.e-12?1.:std::sin(pi*t)/(pi*t);
@@ -45,6 +45,10 @@ public:
    }for(double &c:coeff_[p]) c/=sum;
   }
   reset();
+ }
+ // Smooth uses the configured ceiling; other modes retain their musical headroom.
+ void setTransparentCeiling(bool enabled, double ceiling) noexcept {
+  musicalTarget_=enabled ? ceiling : ceiling_*std::pow(10.,-0.65/20.);
  }
  // Only musical-only planners may change delay after preparation. Storage
  // is reserved for the full 7.5 ms reference range in the constructor.
@@ -90,17 +94,21 @@ public:
    hist_[0]={l,r};
   }
   double releaseNow=release_;
-  const double samplePeak=std::max(std::abs(l),std::abs(r));
+  const double samplePeak=(s_.useReconstruction || (s_.useMusical && !s_.sustainedOnly))
+      ? std::max(std::abs(l),std::abs(r)) : 0.;
   if(s_.useMusical){
    sustained_[0]+=sustCoef_*(l-sustained_[0]);
    sustained_[1]+=sustCoef_*(r-sustained_[1]);
    sustainedPeak_=std::max(sustainedPeak_,std::max(std::abs(sustained_[0]),std::abs(sustained_[1])));
-   fastPeak_=std::max(fastPeak_,samplePeak);
+   if(!s_.sustainedOnly) fastPeak_=std::max(fastPeak_,samplePeak);
    if(--count1_==0){
-    fastHistory_[fastPos_]=fastPeak_>musicalTarget_?musicalTarget_/fastPeak_:1.;
-    if(++fastPos_==fastHistory_.size()) fastPos_=0;
-    fastTarget_=*std::min_element(fastHistory_.begin(),fastHistory_.end());
-    fastPeak_=0.;count1_=div1_;
+    if(!s_.sustainedOnly){
+     fastHistory_[fastPos_]=fastPeak_>musicalTarget_?musicalTarget_/fastPeak_:1.;
+     if(++fastPos_==fastHistory_.size()) fastPos_=0;
+     fastTarget_=*std::min_element(fastHistory_.begin(),fastHistory_.end());
+     fastPeak_=0.;
+    }
+    count1_=div1_;
     if(--count2_==0){
      slowHistory_[slowPos_]=sustainedPeak_>musicalTarget_?musicalTarget_/sustainedPeak_:1.;
      if(++slowPos_==slowHistory_.size()) slowPos_=0;
@@ -108,7 +116,7 @@ public:
      sustainedPeak_=0.;count2_=8;
     }
    }
-   fastSmooth_+=attack_*(fastTarget_-fastSmooth_);
+   if(!s_.sustainedOnly) fastSmooth_+=attack_*(fastTarget_-fastSmooth_);
    slowSmooth_+=smoothSlow_*(slowTarget_-slowSmooth_);
    double musicalDemand=s_.sustainedOnly?slowSmooth_:std::min(fastSmooth_,slowSmooth_);
    // The sustained detector already holds low-frequency demand across cycles.
@@ -122,7 +130,7 @@ public:
    musicalGain_+=(musicalDemand<musicalGain_?attack_:releaseNow)*(musicalDemand-musicalGain_);
   }
   if(s_.useReconstruction){
-   // Safety detector sees PRE-gain input, not the already quiet C3 output.
+   // Safety detection uses the input before musical gain reduction.
    double peak=samplePeak;
    for(int p=0;p<8;++p){double a=0.,b=0.;for(int k=0;k<64;++k){
       a+=hist_[k].l*coeff_[p][k];b+=hist_[k].r*coeff_[p][k];

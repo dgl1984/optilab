@@ -36,6 +36,24 @@ void OptiLabCorePipeline::setPreparedParameters(Preset preset, const OptiLabCore
     if (!factory || !std::isfinite(p002)) return;
     p002 = std::clamp(p002, -18.0, 18.0);
     if (!translatedFoundation_->setPreparedParameters(factory->mode, values, p002, presetIndex(preset))) return;
+    storePreparedParameters(preset, values, p002);
+}
+
+void OptiLabCorePipeline::setPreparedParameters(Preset preset, const OptiLabCoreEngine::ParameterValues& values, double p002, double autoAdaptPct) noexcept {
+    applyPreparedRecipe(preset, values, p002, autoAdaptPct, false);
+}
+
+void OptiLabCorePipeline::applyPreparedRecipe(Preset preset, const OptiLabCoreEngine::ParameterValues& values, double p002, double autoAdaptPct, bool fromCore) noexcept {
+    const auto* factory = optilab_parameters::findProfile(preset);
+    if (!factory || !std::isfinite(p002)) return;
+    p002 = std::clamp(p002, -18.0, 18.0);
+    if (!translatedFoundation_->setPreparedParameters(factory->mode, values, p002, presetIndex(preset), autoAdaptPct)) return;
+    // Arbitrary prepared batches may need detector history on the next update.
+    translatedFoundation_->publicSmoothRecipe_ = fromCore && preset == Preset::SmoothBase;
+    storePreparedParameters(preset, values, p002);
+}
+
+void OptiLabCorePipeline::storePreparedParameters(Preset preset, const OptiLabCoreEngine::ParameterValues& values, double p002) {
     parameters_.preset = preset;
     parameters_.p002 = p002;
     for (auto& [key, value] : parameters_.parameterOverrides) {

@@ -1,5 +1,5 @@
 param(
-    [switch]$Incremental,
+    [switch]$Incremental = $true,
     [switch]$Clean,
     [switch]$RequireMaintainerTests,
     [switch]$ReleasePackage
@@ -40,15 +40,49 @@ function Run([string]$label,[string]$exe,[string[]]$commandArguments) {
     if ($exitCode -ne 0) { throw "$label failed with exit code $exitCode" }
 }
 try {
-    Step 'OptiLab Core 1.7 validation'
+    Step 'OptiLab Core 2.0 validation'
     if ($ReleasePackage -and (Test-Path -LiteralPath $ReleaseDist)) {
         throw 'Move previous dist-release output aside before creating a release archive.'
     }
     Write-Host "Source: $Root"
-    Write-Host "Engine: native 1.7 (single implementation)"
+    Write-Host "Engine: native 2.0 (single implementation)"
     if (Test-Path -LiteralPath $Dist) { Remove-Item -LiteralPath $Dist -Recurse -Force }
-    $cmake=(Get-Command cmake -ErrorAction Stop).Source
-    $ctest=(Get-Command ctest -ErrorAction Stop).Source
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    $vs2022Path = $null
+    $vsLatestPath = $null
+    if (Test-Path -LiteralPath $vswhere) {
+        $vs2022Path = (& $vswhere -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+        $vsLatestPath = (& $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+    }
+    $vsPath = if ($vs2022Path) { $vs2022Path } else { $vsLatestPath }
+    $Generator = 'Visual Studio 17 2022'
+    if (-not $vs2022Path -and $vsLatestPath) {
+        $vsMajor = (& $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion | Select-Object -First 1)
+        if ($vsMajor -match '^18\.') { $Generator = 'Visual Studio 18 2026' }
+    }
+    $cmakeCmd = Get-Command cmake -ErrorAction SilentlyContinue
+    $ctestCmd = Get-Command ctest -ErrorAction SilentlyContinue
+    if ((-not $cmakeCmd -or -not $ctestCmd) -and $vsPath) {
+        $vsCmakeBin = Join-Path $vsPath 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin'
+        if (Test-Path -LiteralPath (Join-Path $vsCmakeBin 'cmake.exe')) {
+            $env:PATH = "$vsCmakeBin;$env:PATH"
+            $cmakeCmd = Get-Command cmake -ErrorAction SilentlyContinue
+            $ctestCmd = Get-Command ctest -ErrorAction SilentlyContinue
+        }
+    }
+    if (-not $cmakeCmd) { throw 'CMake was not found on PATH or inside Visual Studio.' }
+    if (-not $ctestCmd) { throw 'CTest was not found on PATH or inside Visual Studio.' }
+    $cmake = $cmakeCmd.Source
+    $ctest = $ctestCmd.Source
+    if (-not (Get-Command 7z -ErrorAction SilentlyContinue)) {
+        foreach ($sevenZipDir in @('C:\Program Files\7-Zip', 'C:\Program Files (x86)\7-Zip')) {
+            if (Test-Path -LiteralPath (Join-Path $sevenZipDir '7z.exe')) {
+                $env:PATH = "$sevenZipDir;$env:PATH"
+                break
+            }
+        }
+    }
+    Write-Host "CMake generator: $Generator"
     $MaintainerPresent = Test-Path -LiteralPath (Join-Path $Root 'maintainer\CoreRegression.cpp')
     if ($RequireMaintainerTests -and -not $MaintainerPresent) {
         throw 'Maintainer validation was requested, but maintainer/CoreRegression.cpp is absent.'
@@ -66,7 +100,7 @@ try {
         ForEach-Object { $_.LastWriteTimeUtc = $now }
 
     if (-not $Incremental -and (Test-Path $x64)) { Remove-Item -Recurse -Force $x64 }
-    Run 'Configure x64 Release' $cmake @('-S',(Join-Path $Root 'native'),'-B',$x64,'-G','Visual Studio 17 2022','-A','x64','-DOPTILAB_BUILD_JUCE_PLUGINS=ON','-DOPTILAB_BUILD_WINAMP=OFF','-DOPTILAB_BUILD_FOOBAR2000=ON','-DBUILD_TESTING=ON',$EngineFlag,('-DOPTILAB_REQUIRE_MAINTAINER_TESTS=' + $(if ($RequireMaintainerTests) { 'ON' } else { 'OFF' })))
+    Run 'Configure x64 Release' $cmake @('-S',(Join-Path $Root 'native'),'-B',$x64,'-G',$Generator,'-A','x64','-DOPTILAB_BUILD_JUCE_PLUGINS=ON','-DOPTILAB_BUILD_WINAMP=OFF','-DOPTILAB_BUILD_FOOBAR2000=ON','-DBUILD_TESTING=ON',$EngineFlag,('-DOPTILAB_REQUIRE_MAINTAINER_TESTS=' + $(if ($RequireMaintainerTests) { 'ON' } else { 'OFF' })))
     Run 'Build x64 formats and public tests' $cmake (@('--build',$x64,'--config','Release','--target','OptiLabCoreJuce_VST3','OptiLabCoreJuce_CLAP','optilab-foobar2000','optilab-core-cli','optilab-core-public-regression','optilab-wav-file-test','optilab-winamp-pcm-test','optilab-core-behavior-regression','optilab-winamp-delivery-test','optilab-winamp-wrapper-test','optilab-juce-wrapper-test') + $ExtraTargets + @('--','/m'))
     if ($MaintainerPresent) {
         Run 'Build x64 maintainer validation' $cmake @('--build',$x64,'--config','Release','--target','optilab-core-regression','--','/m')
@@ -74,7 +108,7 @@ try {
     Run 'Run x64 validation' $ctest @('--test-dir',$x64,'-C','Release','--output-on-failure')
 
     if (-not $Incremental -and (Test-Path $x86)) { Remove-Item -Recurse -Force $x86 }
-    Run 'Configure Win32 Release' $cmake @('-S',(Join-Path $Root 'native'),'-B',$x86,'-G','Visual Studio 17 2022','-A','Win32','-DOPTILAB_BUILD_JUCE_PLUGINS=OFF','-DOPTILAB_BUILD_WINAMP=ON','-DOPTILAB_BUILD_FOOBAR2000=ON','-DBUILD_TESTING=ON',$EngineFlag,('-DOPTILAB_REQUIRE_MAINTAINER_TESTS=' + $(if ($RequireMaintainerTests) { 'ON' } else { 'OFF' })))
+    Run 'Configure Win32 Release' $cmake @('-S',(Join-Path $Root 'native'),'-B',$x86,'-G',$Generator,'-A','Win32','-DOPTILAB_BUILD_JUCE_PLUGINS=OFF','-DOPTILAB_BUILD_WINAMP=ON','-DOPTILAB_BUILD_FOOBAR2000=ON','-DBUILD_TESTING=ON',$EngineFlag,('-DOPTILAB_REQUIRE_MAINTAINER_TESTS=' + $(if ($RequireMaintainerTests) { 'ON' } else { 'OFF' })))
     Run 'Build Winamp, Win32 foobar2000, and public tests' $cmake (@('--build',$x86,'--config','Release','--target','optilab-winamp-dsp','optilab-foobar2000','optilab-core-cli','optilab-core-public-regression','optilab-wav-file-test','optilab-winamp-pcm-test','optilab-core-behavior-regression','optilab-winamp-delivery-test','optilab-winamp-wrapper-test') + $ExtraTargets + @('--','/m'))
     if ($MaintainerPresent) {
         Run 'Build Win32 maintainer validation' $cmake @('--build',$x86,'--config','Release','--target','optilab-core-regression','--','/m')
@@ -92,7 +126,7 @@ try {
         if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing native artifact: $file" }
     }
     foreach ($build in @($x64,$x86)) {
-        if (-not (Select-String -LiteralPath (Join-Path $build 'CMakeCache.txt') -Pattern '^OPTILAB_NATIVE_ENGINE_REVISION:INTERNAL=1\.7$' -Quiet)) { throw "Wrong engine configuration in $build" }
+        if (-not (Select-String -LiteralPath (Join-Path $build 'CMakeCache.txt') -Pattern '^OPTILAB_NATIVE_ENGINE_REVISION:INTERNAL=2\.0$' -Quiet)) { throw "Wrong engine configuration in $build" }
     }
     Copy-Item -LiteralPath $vst -Destination $Stage -Recurse
     Copy-Item -LiteralPath $clap,$winamp -Destination $Stage
@@ -103,7 +137,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $Juce 'modules\juce_audio_processors_headless\format_types\VST3_SDK\LICENSE.txt') -Destination (Join-Path $Stage 'Licenses\VST3_SDK_LICENSE.txt')
     & (Join-Path $Root 'scripts\package-foobar2000.ps1') -BuildDirectoryX64 $x64 -BuildDirectoryWin32 $x86 -Configuration 'Release' -OutputDirectory $Stage
     if (-not (Test-Path -LiteralPath (Join-Path $Stage ("foo_optilab_core-{0}.fb2k-component" -f $Version)))) { throw 'Missing foobar package' }
-    @('OptiLab Core 1.7 native build','Single native 1.7 engine','x64 and Win32 native CTest suites passed','JSFX distributed separately; omitted','Nothing installed automatically') | Set-Content -LiteralPath (Join-Path $Stage 'BUILD_STATUS.txt') -Encoding ASCII
+    @('OptiLab Core 2.0 native build','Single native 2.0 engine','x64 and Win32 native CTest suites passed','JSFX distributed separately; omitted','Nothing installed automatically') | Set-Content -LiteralPath (Join-Path $Stage 'BUILD_STATUS.txt') -Encoding ASCII
     $hashLines = Get-ChildItem -LiteralPath $Stage -Recurse -File | Sort-Object FullName | ForEach-Object {
         $rel = $_.FullName.Substring($Stage.Length + 1).Replace('\','/')
         "{0}  {1}" -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(),$rel

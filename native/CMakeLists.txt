@@ -10,7 +10,7 @@ if (CMAKE_HOST_APPLE)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum macOS version")
 endif()
 
-project(optilab_core VERSION 1.7.0 LANGUAGES C CXX)
+project(optilab_core VERSION 2.0.0 LANGUAGES C CXX)
 include(CTest)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -54,7 +54,7 @@ if (DEFINED OPTILAB_EXPERIMENTAL_UNIFIED_FINAL AND NOT OPTILAB_EXPERIMENTAL_UNIF
     message(FATAL_ERROR "Rollback engine removed. Clear old CMake cache or use an archived source.")
 endif()
 unset(OPTILAB_EXPERIMENTAL_UNIFIED_FINAL CACHE)
-set(OPTILAB_NATIVE_ENGINE_REVISION "1.7" CACHE INTERNAL "Native engine revision" FORCE)
+set(OPTILAB_NATIVE_ENGINE_REVISION "2.0" CACHE INTERNAL "Native engine revision" FORCE)
 add_library(optilab-core STATIC ${OPTILAB_CORE_SOURCES})
 target_include_directories(optilab-core PUBLIC ${OPTILAB_CORE_DIR} ${OPTILAB_ENGINE_DIR})
 if (MSVC)
@@ -161,8 +161,10 @@ if (OPTILAB_BUILD_FOOBAR2000)
     add_library(optilab-core-foobar STATIC ${OPTILAB_CORE_SOURCES})
     target_include_directories(optilab-core-foobar PUBLIC ${OPTILAB_CORE_DIR} ${OPTILAB_ENGINE_DIR})
     set_property(TARGET optilab-core-foobar PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
-    target_compile_options(optilab-core-foobar PRIVATE /W4 /permissive- /GS /guard:cf $<$<CONFIG:Release>:/GL>)
-    target_link_options(optilab-core-foobar INTERFACE /guard:cf $<$<CONFIG:Release>:/LTCG>)
+    # Omit /GL on the DSP core: MSVC LTCG severely regresses register allocation
+    # in the large per-sample engine loop (~35-42% slower). Retain /GS /guard:cf.
+    target_compile_options(optilab-core-foobar PRIVATE /W4 /permissive- /GS /guard:cf)
+    target_link_options(optilab-core-foobar INTERFACE /guard:cf)
     enable_language(RC)
     file(GLOB FOOBAR2000_PFC_SOURCES CONFIGURE_DEPENDS
         "${FOOBAR2000_SDK_ROOT}/pfc/*.cpp")
@@ -218,13 +220,11 @@ if (OPTILAB_BUILD_FOOBAR2000)
 endif()
 
 if (MSVC)
+    # Omit /GL on the DSP core: MSVC LTCG severely regresses register allocation
+    # in the large per-sample engine loop (~35-42% slower). Retain /GS /guard:cf.
     target_compile_options(optilab-core PRIVATE
         /W4
         /permissive-
-        $<$<CONFIG:Release>:/GL>
-    )
-    target_link_options(optilab-core INTERFACE
-        $<$<CONFIG:Release>:/LTCG>
     )
     target_compile_options(optilab-core-cli PRIVATE /W4 /permissive-)
     target_compile_options(optilab-winamp-pcm PRIVATE /W4 /permissive-)

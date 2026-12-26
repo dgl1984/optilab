@@ -5,8 +5,6 @@
 #include "OptiLabCorePipeline.h"
 #include <cstddef>
 #include <utility>
-#include <vector>
-#include <array>
 
 class OptiLabCore {
 public:
@@ -33,9 +31,9 @@ public:
     void setParameters(const Parameters& p);
     Parameters parameters() const noexcept { return params_; }
     Activity activity() const noexcept;
-    void setExperimentalMetricsEnabled(bool enabled) noexcept { producer_.setExperimentalMetricsEnabled(enabled); }
-    OptiLabCoreEngine::ExperimentalFinalMetrics experimentalFinalMetrics() const noexcept { return producer_.experimentalFinalMetrics(); }
-    OptiLabCoreEngine::ParameterValues experimentalEffectiveValues() const { return producer_.effectiveCoreValues(); }
+    void setExperimentalMetricsEnabled(bool enabled) noexcept { pipeline_.setExperimentalMetricsEnabled(enabled); }
+    OptiLabCoreEngine::ExperimentalFinalMetrics experimentalFinalMetrics() const noexcept { return pipeline_.experimentalFinalMetrics(); }
+    OptiLabCoreEngine::ParameterValues experimentalEffectiveValues() const { return pipeline_.effectiveCoreValues(); }
     void setActivityTracking(bool enabled) noexcept;
     std::size_t latencySamples() const noexcept;
     void reset();
@@ -48,6 +46,7 @@ public:
     void processInterleaved(float* samples,std::size_t frames,std::size_t channels);
 
 private:
+    friend struct OptiLabCoreBehaviorTests;
     using Values = OptiLabCoreEngine::ParameterValues;
     struct Endpoints { Values low, high; };
     void rebuildEndpoints();
@@ -57,12 +56,12 @@ private:
     static double smoothstep(double x) noexcept;
     void interpolateInto(Values& dst,const Values& lo,const Values& hi,double t,double adapt,Mode mode);
 
-    OptiLabCorePipeline producer_;
+    OptiLabCorePipeline pipeline_;
     Parameters params_{};
     double sampleRate_ = 48000.0;
     bool prepared_ = false;
     bool hasProcessed_ = false;
-    Values workingValues_;
+    Values workingValues_, densityValues_;
     Endpoints stream_, podcast_, smooth_;
     Values streamMature_;
     Values podcastMiddle_;

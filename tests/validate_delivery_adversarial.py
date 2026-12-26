@@ -16,10 +16,15 @@ def read(path):
   pos+=n+(n%2)
  raise RuntimeError('No data')
 def reconstructed(a,taps=128):
+ if a.ndim!=2 or a.shape[0]==0 or a.shape[1]!=2 or not np.isfinite(a).all():
+  raise ValueError("Invalid or non-finite stereo audio in adversarial test")
  peak=float(np.max(np.abs(a)));k=np.arange(taps)-(taps//2-1);window=np.blackman(taps)
  for phase in range(1,32):
   h=np.sinc(k-phase/32)*window;h/=h.sum()
-  peak=max(peak,*(float(np.max(np.abs(np.convolve(a[:,ch],h,mode='full')))) for ch in range(2)))
+  for ch in range(2):
+   y=np.convolve(a[:,ch],h,mode='full')
+   if not np.isfinite(y).all():raise ValueError("Non-finite reconstructed audio in adversarial test")
+   peak=max(peak,float(np.max(np.abs(y))))
  return 20*math.log10(max(peak,1e-15))
 def main():
  p=argparse.ArgumentParser();p.add_argument('--audit',type=Path,required=True);p.add_argument('--report',type=Path,required=True);p.add_argument('--workers',type=int,default=4);args=p.parse_args();exe=args.audit.resolve()

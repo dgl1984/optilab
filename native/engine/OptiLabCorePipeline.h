@@ -5,9 +5,6 @@
 #include "OptiLabCoreEngine.h"
 
 #include <cstddef>
-#include <array>
-#include <string>
-#include <string_view>
 #include <utility>
 
 class OptiLabCorePipeline {
@@ -28,6 +25,7 @@ public:
     void reset();
     void setParameters(const Parameters& parameters);
     void setPreparedParameters(Preset preset, const OptiLabCoreEngine::ParameterValues& values, double p002) noexcept;
+    void setPreparedParameters(Preset preset, const OptiLabCoreEngine::ParameterValues& values, double p002, double autoAdaptPct) noexcept;
     const Parameters& parameters() const noexcept { return parameters_; }
     OptiLabCoreEngine::ParameterValues effectiveParameterValues() const;
     OptiLabCoreEngine::ParameterValues effectiveCoreValues() const;
@@ -42,7 +40,11 @@ public:
     std::pair<float, float> processSampleAnalyzed(
         float left, float right, OptiLabAnalysisFrame& analysis);
 private:
+    friend struct OptiLabCoreBehaviorTests;
+    friend class OptiLabCore;
+    void applyPreparedRecipe(Preset preset, const OptiLabCoreEngine::ParameterValues& values, double p002, double autoAdaptPct, bool fromCore) noexcept;
     void applyParameters();
+    void storePreparedParameters(Preset preset, const OptiLabCoreEngine::ParameterValues& values, double p002);
 
     // Allocate history storage at construction, never on the audio path.
     // High-rate histories exceed the default Windows thread stack budget.

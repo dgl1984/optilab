@@ -54,13 +54,6 @@ def sha256_file(path: Path) -> str:
 def fetch_archive(pin: dict, archives: Path) -> Path:
     archive = archives / pin["archive"]
     if not archive.is_file():
-        # Check local cache candidate from sibling repository if present
-        local_candidate = Path.home() / "src/spacetrace/deps/archives" / pin["archive"]
-        if local_candidate.is_file() and sha256_file(local_candidate) == pin["sha256"]:
-            print(f"Using local cached archive from {local_candidate}")
-            shutil.copy2(local_candidate, archive)
-            return archive
-
         partial = archive.with_name(archive.name + ".partial")
         print(f"Downloading {pin['url']}")
         with urllib.request.urlopen(pin["url"]) as response, partial.open("wb") as output:

@@ -29,6 +29,34 @@ if (-not (Test-Path (Join-Path $JuceDir 'CMakeLists.txt'))) {
 }
 $actual = (Get-FileHash -Algorithm SHA256 (Join-Path $Cache 'juce-8.0.12-windows.zip')).Hash.ToLowerInvariant()
 if ($actual -ne $JuceSha) { throw 'Cached JUCE archive failed verification.' }
+# Verify the extracted tree too: a valid cache archive does not establish that
+# an already-present dependency has not been changed. Preserve mismatches.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$juceArchive = [IO.Compression.ZipFile]::OpenRead($zip)
+$juceHasher = [Security.Cryptography.SHA256]::Create()
+try {
+    foreach ($entry in $juceArchive.Entries) {
+        $entryName = $entry.FullName.Replace('\', '/')
+        if ($entryName.EndsWith('/')) { continue }
+        if (-not $entryName.StartsWith('JUCE/', [StringComparison]::Ordinal)) {
+            throw "Unexpected JUCE archive entry: $entryName"
+        }
+        $relative = $entryName.Substring(5)
+        $localFile = [IO.Path]::GetFullPath((Join-Path $JuceDir $relative))
+        if (-not $localFile.StartsWith($JuceDir + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Unsafe JUCE archive entry: $entryName"
+        }
+        if (-not (Test-Path -LiteralPath $localFile -PathType Leaf)) {
+            throw "JUCE dependency file is missing: $relative"
+        }
+        $stream = $entry.Open()
+        try { $expected = [BitConverter]::ToString($juceHasher.ComputeHash($stream)).Replace('-', '') }
+        finally { $stream.Dispose() }
+        if ((Get-FileHash -LiteralPath $localFile -Algorithm SHA256).Hash -ne $expected) {
+            throw "JUCE dependency differs from the pinned archive: $relative. Local files were preserved."
+        }
+    }
+} finally { $juceHasher.Dispose(); $juceArchive.Dispose() }
 Write-Host "JUCE 8.0.12 verified: $JuceDir"
 
 $git = Get-Command git -ErrorAction SilentlyContinue

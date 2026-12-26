@@ -8,3 +8,5 @@ Commercial use of OptiLab Core as a tool for producing, processing, mastering, b
 Earlier OptiLab Core releases remain subject to the license terms under which they were originally published.
 
 Third-party frameworks and SDKs retain their own terms. See Licenses/THIRD_PARTY_NOTICES.txt.
+
+Stream polish incorporates the PurestDrive algorithm by Chris Johnson (Airwindows), copyright (c) 2016 Airwindows, under the MIT license. See Licenses/AIRWINDOWS_LICENSE.txt.

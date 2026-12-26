@@ -2,7 +2,7 @@
 
 Choose the job you want Core to do, decide how hard to feed it, then turn Auto-Adapt until the result is where you want it. There is no magic percentage that is right for every recording.
 
-This guide starts with getting Core into your host, then walks through the interface, the three controls, and each Mode. The listening advice matters more than finding somebody else's perfect setting.
+This guide covers installation, keyboard access and how to use each Mode.
 
 1. [Getting started](#getting-started)
 2. [Finding your way around](#finding-your-way-around)
@@ -15,17 +15,18 @@ This guide starts with getting Core into your host, then walks through the inter
 9. [Troubleshooting](#troubleshooting)
 10. [Frequently asked questions](#frequently-asked-questions)
 11. [The story behind Core](#the-story-behind-core)
+12. [Acknowledgments](#acknowledgments)
 
 ## Getting started
 
 ### Install the format your host uses
 
-For Apple Silicon and Intel Macs running macOS 12 or later, see [Mac build and installation status](MACOS.md) for AU, VST3 and CLAP. A universal 1.7 Mac build passed native tests and architecture checks; actual host and VoiceOver acceptance must be confirmed separately. The following copy instructions are for Windows. VST3 and CLAP are 64-bit; the Winamp-compatible DSP is 32-bit. The foobar2000 component includes both 32-bit and 64-bit versions. The JSFX companion runs inside REAPER and ports the 1.7 native engine while retaining its existing slider and session meanings. Check the published downloads for companion availability. The classic Winamp DSP interface expects integer PCM, not floating-point PCM.
+Check the published downloads for the formats available for your system. VST3 and CLAP are 64-bit on Windows; Winamp-compatible DSPs are 32-bit and use integer PCM. The foobar2000 component includes both 32-bit and 64-bit versions. For Apple Silicon and Intel Macs (macOS 12 or later), see [Mac build and installation status](MACOS.md). The REAPER JSFX companion is distributed separately from native builds.
 
 - **VST3:** copy the complete `OptiLab Core.vst3` bundle into your host's VST3 location, normally `C:\Program Files\Common Files\VST3`, then rescan. Keep the bundle together.
 - **CLAP:** copy `OptiLab Core.clap` into your host's CLAP location, such as `%LOCALAPPDATA%\Programs\Common\CLAP`, then rescan. If you are replacing the pre-1.5 CLAP, read the [upgrade note](../CHANGELOG.md#clap-upgrade-note) first.
 - **Winamp-compatible DSP:** close the host, copy `dsp_optilab_core.dll` into its DSP plugin folder, restart it, and select OptiLab Core in its DSP settings. The folder depends on the host.
-- **foobar2000:** install `foo_optilab_core-1.7.0.fb2k-component` through **Preferences > Components**, restart when prompted, then add OptiLab Core under **Preferences > Playback > DSP Manager**. Do not unpack the component and copy a DLL manually.
+- **foobar2000:** install `foo_optilab_core-2.0.0.fb2k-component` through **Preferences > Components**, restart when prompted, then add OptiLab Core under **Preferences > Playback > DSP Manager**. Do not unpack the component and copy a DLL manually.
 - **JSFX (separate from native-only staging):** in REAPER, choose **Options > Show REAPER resource path in explorer/finder**, copy `Effects/optilab_core.jsfx` into that directory's `Effects` folder, then find Core in the FX browser. See the [JSFX notes](JSFX.md) for saved-session differences.
 
 ### Your first listen
@@ -38,7 +39,21 @@ For Apple Silicon and Intel Macs running macOS 12 or later, see [Mac build and i
 
 In the Winamp and foobar2000 settings dialogs, press **OK** to apply the changes before judging the result.
 
-Native Core uses lookahead where needed. Its reported processing latency can change with Mode and Auto-Adapt. Hosts that support plugin delay compensation can align playback and rendering, but this does not remove the delay heard when monitoring a live input. Check your host when changing settings during playback, particularly when timing is critical.
+### Upgrading from 1.6
+
+The controls and their ranges are familiar, but 2.0 changes the processing substantially. The same Mode, Input Drive and Auto-Adapt can sound different. Save backups of important projects and presets, keep the old plugin available, and audition the new settings. There is no universal conversion from 1.6 values to 2.0 values. If you need an old project to sound exactly as it did, keep or render it with the old version.
+
+### Latency
+
+Core uses lookahead. Delay depends on the sample rate, Mode and Auto-Adapt. For example, at 48 kHz its reported engine delay is:
+
+| Mode | 0% | 50% | 100% |
+| --- | ---: | ---: | ---: |
+| Stream polish | 14.42 ms | 14.54 ms | 18.19 ms |
+| Podcast / Talk Radio | 12.38 ms | 14.42 ms | 14.42 ms |
+| Smooth Limiter | 25.69 ms | 25.69 ms | 28.71 ms |
+
+These are examples of processing delay with default Input Drive, not total monitoring delay. Buffers, audio devices and the host can add delay. Podcast / Talk Radio is not the original minimum-latency Podcast mode. Plugin delay compensation can align tracks during playback and rendering, but cannot make live monitoring instantaneous. For latency-sensitive recording, monitor before Core or use it after recording; verify playback and automation in your host.
 
 ## Finding your way around
 
@@ -58,7 +73,7 @@ Your host's generic parameter interface remains available where supported, inclu
 
 ### Winamp-compatible hosts
 
-The settings dialog presents **Mode**, **Input drive (dB)**, and **Auto-adapt (%)**, followed by **Show visual meters**. Input Drive and Auto-Adapt are sliders with value readouts. Input Drive runs from -18.0 to +18.0 dB in 0.1 dB steps; Auto-Adapt runs from 0% to 100%.
+The settings dialog presents **Mode**, **Input drive (dB)**, **Auto-adapt (%)**, and **Show visual meters**. Mode is a combo box; the sliders use the native Windows keyboard behavior described under foobar2000 below.
 
 Show visual meters turns on the input peak, output peak, and full-scale displays. It is off by default and does not change the sound. These are peak displays, not a loudness target to chase.
 
@@ -76,187 +91,96 @@ Then come **Restore Defaults**, **OK**, and **Cancel**. Restore Defaults selects
 
 REAPER exposes the same three sliders: **Mode**, **Input Drive dB**, and **Auto-Adapt percent**. The Mode slider lists Podcast Leveler, Stream polish, and Smooth Limiter in its older order, while a fresh instance still selects Stream polish.
 
-The custom display also shows those controls and an input/output **Peak View**. Use REAPER's normal sliders or host parameter access for keyboard and screen-reader operation; the JUCE exact-entry keys above belong to VST3 and CLAP. The peak display is a visual aid, not another processing option or an independent true-peak measurement.
+The custom display also shows those controls and an input/output **Peak View**. Use REAPER's normal sliders or host parameter access for keyboard and screen-reader operation; the exact-entry keys above belong to the shared AU, VST3 and CLAP editor. The peak display is a visual aid, not another processing option or an independent true-peak measurement.
 
 ## The three controls
 
 ### Mode
 
-Mode changes the job Core is trying to do.
+- **Stream polish:** a fuller, more controlled sound for music, games, speech, streams and radio. This is the fresh-instance default.
+- **Podcast / Talk Radio:** a flatter, more consistent presentation for voices of different levels, and also useful for other material.
+- **Smooth Limiter:** smooth loudness and peak control on already reasonably balanced material.
 
-**Stream polish** is the default. Use it when you want a bigger, more controlled sound across mixed content such as music, games, speech, streams and radio. It is the mode most people tend to reach for first, and it gives the broadest picture of what Core can do.
-
-**Podcast / Talk Radio** is for a flatter, more consistent sound that helps very different voices and sources feel as though they belong in the same program. Its overall approach is similar in spirit to modern talk-station processing: speech stays controlled, short peaks are restrained, and different voices can take on more similar sonic weight. It is designed around speech, but try it on music, games, mixed content, or anything else where that tighter presentation works.
-
-**Smooth Limiter** is for already reasonably balanced material when the job is smooth loudness and peak control rather than creating as much broadcast character.
-
-The native Mode menu lists Stream polish, Podcast / Talk Radio, then Smooth Limiter. The REAPER JSFX slider keeps Podcast Leveler, Stream polish, then Smooth Limiter so older sessions retain their meaning; it still starts on Stream polish.
-
-Changing Mode deliberately loads that mode's normal starting Input Drive. Stream polish and Smooth Limiter start at 0 dB. Podcast / Talk Radio starts at +3.5 dB.
+Changing Mode loads its starting Input Drive: 0 dB for Stream polish and Smooth Limiter, +3.5 dB for Podcast / Talk Radio. Auto-Adapt remains independently adjustable.
 
 ### Input Drive
 
-Input Drive controls how hard Core is fed. Its range is -18 dB to +18 dB in every format, with 0 dB halfway along the slider. Input Drive moves in 0.1 dB steps.
-
-If the sound becomes too dense, too flat, or too pushed, turn Input Drive down. If Core is barely doing anything, turn it up, although you may not have to if you use higher Auto-Adapt settings.
-
-You do not need to add gain just because the control is there. If your material already arrives at a healthy, consistent level, 0 dB may be exactly right.
-
-Input Drive and Auto-Adapt do different jobs. Input Drive changes how hard the signal hits the processor. Auto-Adapt changes how much authority the selected Mode is allowed to use.
+Input Drive determines how hard Core is fed, from -18 to +18 dB in 0.1 dB steps. Start at the Mode's default. If the sound becomes too dense or edgy, reduce the drive. If Core is barely doing anything, increase it. You do not need to add gain just because the control is there.
 
 ### Auto-Adapt
 
-Auto-Adapt changes several parts of the selected Mode together. Its range is 0% to 100%, in 1% steps. Even at 0%, Core is processing audio; use your host's bypass control when you want to compare with the original.
+Auto-Adapt ranges from 0% to 100%. It coordinates the processing stages within the selected Mode, gradually allowing them more authority. Even at 0% Core is processing; use the host's bypass to hear the original.
 
-It is an **authority control**, not a quality control. Higher numbers do not automatically mean better sound.
-
-At lower settings, Core stays closer to the basic character of the selected Mode. As you turn Auto-Adapt up, the processor is allowed to do more to control level, shape the sound, manage peaks, and make the overall presentation more consistent. What “more” means depends on the Mode.
-
-In **Stream polish**, higher Auto-Adapt gradually moves from open, forgiving processing toward a bigger, denser, more assertive broadcast sound.
-
-In **Podcast / Talk Radio**, higher Auto-Adapt makes different voices and sources fill the available space more consistently. Transients become flatter, sudden peaks are controlled more strongly, and radically different material can begin to feel more like part of one program.
-
-In **Smooth Limiter**, higher Auto-Adapt changes how the limiting system handles pressure, but Input Drive remains the control you use to decide how hard to hit it.
-
-The easiest way to set Auto-Adapt is still the obvious way: turn it while you listen. There is no percentage that is automatically correct for every source.
+It is an **authority control**, not a quality control. Higher values are not always louder or better. Raise it while listening until the sound is where you want it, and compare bypass at a similar listening level.
 
 ## Stream polish
 
-Stream polish starts with a real processing sound at 0%, then develops toward more intense broadcast-style processing as Auto-Adapt rises. Zero is a starting voicing, not a nearly dry setting.
+Stream starts with gentle leveling and peak control at 0%, aiming to preserve the loudness of already-mastered material. As Auto-Adapt rises, it moves toward a fuller, denser broadcast sound.
 
-Use it when you want a bigger, more controlled sound across mixed content such as music, games, speech, streams and radio. This is the fresh-instance default because it is the mode most people tend to reach for first and the broadest demonstration of what Core is about.
+Automatic leveling helps keep quieter and louder material in balance. The gate responds more to the midrange as authority increases, reducing the influence of rumble and hiss. Airwindows PurestDrive is introduced above 0% to round peaks; multiband control and musical limiting then share the work. There is no added high-end roll-off filter.
 
-There is no high-end roll-off filter in Stream, at any Auto-Adapt setting. Bright material can still be controlled by the processing, but there is no added top-end cut.
-
-The lower range retains an open starting character, the middle range develops musical control, and the upper range is intended to increase useful density and loudness. Multiband processing, saturation and musical limiting share the work of controlling peaks, with delivery protection as the last line of defense. Listen for steady vocals and musical bass and percussion rather than judging the setting by loudness alone.
-
-More intense is the useful way to think about the direction of travel. Several parts of the processor are working together, and their relative contributions change along the way. Do not expect every tiny movement to be equally noticeable, or every higher number to be louder on every recording.
-
-At 100%, Stream reaches the **“I’ve got something to prove”** setting. It is deliberately aggressive: transients can become very flat, quiet details are pulled forward, and suitable material can be pushed into extremely loud broadcast territory while remaining understandable.
-
-That extra authority also brings extra responsibility. Hiss, room tone, fan noise, hum, microphone noise, and other low-level junk can come forward along with the material. If the noise, flattening, or edge becomes more important than the extra loudness, turn Auto-Adapt down.
-
-100% is not a quality score. It is the far end of what Stream is willing to try.
+At moderate settings, Core brings in stronger multiband control gradually. High settings provide more forward presentation, but at 100% it reaches the **“I've got something to prove”** setting. Transients can flatten, noise can come forward and sustained voices or instruments can become edgy. If clarity or musical detail suffers, reduce Auto-Adapt or Input Drive.
 
 ### Bass behavior
 
-Stream uses continuous subsonic protection rather than switching to a higher bass-cut filter partway through Auto-Adapt. Its level control, bass restoration and multiband processing work together. Slower spectral balancing can restrain excessive brightness without relying solely on peak clipping.
-
-Stream's low-frequency control is adaptive. It can add useful foundation to lean material and pull back when the low end is already strong.
-
-The restoration side responds to the existing low-frequency content; it does not synthesize missing bass. A lower Auto-Adapt setting may sound warmer or more open than a higher one, depending on the recording. The system is deliberately prevented from treating healthy bass as a problem just because Auto-Adapt is high. It is still content-dependent, so use your ears rather than expecting every recording to receive the same amount of low-frequency change.
+Stream uses 30 Hz low-frequency protection to restrain rumble and plosives. Adaptive bass can add foundation to lean material and pull back on bass-heavy material; it does not synthesize bass that is missing from the recording. The automatic leveling bands and multiband control are coordinated to retain bass balance without letting the bottom end run away.
 
 ### Stereo width
 
-Stream can open narrower material as Auto-Adapt increases, but it does not simply turn the Side channel up by a fixed amount. Existing width and program behavior are taken into account.
-
-If a source is already unusually wide, check the result in mono and make sure the extra width is actually helping.
+Stream can open narrower recordings as Auto-Adapt increases, taking existing width into account. Check unusually wide sources in mono.
 
 ## Podcast / Talk Radio
 
-Podcast / Talk Radio is designed around speech, but it is not speech-only. Its goal is a flatter, more consistent presentation that can make very different voices and sources feel as though they occupy the same sonic space.
+Podcast / Talk Radio is built around speech, not restricted to it. It helps voices with very different levels and tonal balance sit together.
 
-At high Auto-Adapt it is allowed to flatten short transients. That can help contain plosives, hard consonants, mic bumps, and other brief peaks while keeping speech understandable. Some listeners will also prefer that denser presentation on music or mixed program material.
+Higher Auto-Adapt introduces more automatic leveling, multiband control and tonal balancing. Adaptive presence can help a dull voice without applying the same change to an already bright one. The gate helps avoid bringing background noise forward between phrases. The mode does not add stereo widening.
 
-As Auto-Adapt rises, the lowest two Density bands develop more controlled weight, with lower compression thresholds and additional makeup gain. The slower spectral balancing also restores presence and brilliance when a voice needs them. A dull microphone can receive considerably more treble recovery than a bright one. This is broad program-dependent tonal correction, not microphone identification, and it cannot create information absent from the recording. Higher settings can expose hiss, room sound or proximity effect. Use less Auto-Adapt if the contour is too strong.
+Start with +3.5 dB Input Drive and listen to loud and quiet parts of your program. Raise Auto-Adapt if speakers still vary too much. If plosives, breaths, noise or the starts of phrases are being pulled around, reduce Auto-Adapt or Input Drive.
 
-Podcast does not add stereo widening as Auto-Adapt rises. Input Drive remains independent and starts at +3.5 dB. The automatic level control has up to 14 dB of gain or reduction available internally; there is no separate AGC or width control to set.
+The automatic leveling stage has up to 14 dB of gain or reduction available internally. That is not a promise to correct every possible level difference. Fix large source-level differences where possible. If a separate leveling or normalization service will process the result, consider less processing in Core and check your final delivery level.
 
-Start with the default +3.5 dB Input Drive and listen to the loudest and quietest parts of the recording. Raise or lower Input until the overall fill feels right, then use Auto-Adapt for more control when the material needs it.
-
-If breaths, pauses, room noise, or the beginnings of phrases start sounding unnaturally pulled around, back off Input or Auto-Adapt.
-
-### How much bad leveling will Core rescue?
-
-Podcast has **+/-14 dB of AGC rescue authority** so badly offset material, including a 32-bit floating-point recording that was never normalized, has room to recover. That range is rescue capability, not a promise to erase arbitrarily large differences between hosts or sources.
-
-Core deliberately does not try to smash every source to the same level at any cost. Extreme automatic leveling can drag room noise, mic problems, clipping, and other artifacts to the front. If one source is wildly louder or quieter than the others, improve the source gain structure, get help setting it up, or use a processor designed for extreme leveling and accept its tradeoffs. Core operating at 100% Auto-Adapt will be the closest I ever get to something like that.
-
-If you deliberately want to drive Core harder, another option is to keep Auto-Adapt relatively low and raise Input Drive. That pushes the existing processing harder without redefining high Auto-Adapt as a universal “flatten everything” mode.
-
-### Working through Auto-Adapt
-
-Podcast has three starting points behind the continuous slider: 0%, 50%, and 100%. Automatic level control takes on progressively more work through the range, with the lower settings retaining more variation between voices.
-
-Podcast uses automatic leveling and multiband control, with peak treatment that develops as Auto-Adapt rises. These are automatic parts of this Mode, not extra switches you need to find.
-
-For a more natural or less saturated podcast, try Stream polish or Smooth Limiter instead, or use a lower Auto-Adapt setting. If another service (such as Auphonic) will normalize and level your finished program, avoid unnecessarily aggressive leveling or limiting in both places. Leave appropriate delivery headroom for the subsequent workflow. Core permits internal floating-point peaks above 0 dBFS and controls the delivered output in Final; its peak protection does not guarantee the peaks of later processing or lossy encoding.
-
-Choose a setting by listening rather than treating Auto-Adapt as a volume fader.
+Podcast now uses lookahead; see [Latency](#latency) before using it for live monitoring.
 
 ## Smooth Limiter
 
-Smooth Limiter is for material that is already reasonably balanced when you mainly want smooth loudness and peak control.
+Smooth Limiter is for balanced material that primarily needs peak control or more loudness. Automatic leveling, adaptive bass balancing and widening are neutral. Auto-Adapt changes how transient and musical peak control respond; use Input Drive to decide how hard the signal hits the limiter.
 
-Smooth Limiter expects you to use **Input Drive**. If the limiter is barely doing anything, turn the input up into it and listen. Input Drive decides how hard the material hits the limiter. Auto-Adapt changes how the limiter responds once it gets there.
-
-Automatic gain control and adaptive bass balancing are off. The multiband limiter, transient shaping and snubber remain available. Bass clipping is introduced gradually above 50% Adapt. Quiet material should remain largely unchanged; increased Input Drive is what makes these stages work.
-
-Like anything that starts off smooth, this limiter can stay smooth for a surprisingly long time—but if you keep poking at it and driving it beyond what it can tolerate, eventually **it gets an edge**.
-
-That is part of the point. Start conservatively, turn Input Drive up, and listen for the point where the extra loudness and control are still helping more than they are hurting.
-
-Smooth Limiter rewards listening. That is intentional.
+Start conservatively. Like anything that starts off smooth, the limiter can stay smooth for a surprisingly long time, but eventually **it gets an edge** if you keep pushing it. Listen for the point where extra loudness stops helping.
 
 ## Saved settings and defaults
 
-A fresh instance starts in **Stream polish**, with Input Drive at 0 dB and Auto-Adapt at 0%.
+A fresh instance starts in Stream polish, 0 dB Input Drive and 0% Auto-Adapt. Loading a supported saved state restores the saved values. Changing Mode deliberately loads its normal starting Input Drive instead.
 
-Loading a saved project or preset restores the saved settings. Core should not silently replace your saved Input Drive or Auto-Adapt value with the fresh-instance defaults.
+The native Mode order is Stream, Podcast, Smooth. JSFX retains the older Podcast, Stream, Smooth order for saved sessions. Do not transfer raw mode numbers between the two formats. The same saved values in 2.0 need not reproduce the 1.6 sound.
 
-Changing Mode is different: that is an intentional request for another processing setup, so the Mode's normal starting Input Drive is loaded. You can then change Input Drive to whatever you want.
+For pre-1.5 CLAP projects, see the [CLAP upgrade note](../CHANGELOG.md#clap-upgrade-note).
 
 ## Output level
 
-Podcast, Stream, and Smooth share the native reconstruction-aware delivery limiter. Its purpose is to control reconstructed peaks below digital full scale; the stress tests are not a guarantee of a particular true-peak reading for every possible input. Core handles that internally. There is no output-ceiling or limiter-release control to set.
+The three modes share a final reconstruction-aware limiter intended to control delivered peaks below digital full scale. There is no separate output-ceiling control.
 
-That does not guarantee a particular true-peak ceiling after later conversion. Sample-rate conversion, lossy encoding, another plugin, or other processing after Core can create new peaks. If the final delivery ceiling matters, measure at the end of the actual delivery chain.
+Later sample-rate conversion, lossy encoding or additional processing may create new peaks. For a required broadcast or mastering delivery ceiling, measure the end of your actual delivery chain. Core is not a calibrated loudness target.
 
 ## Troubleshooting
 
-If the sound becomes too dense, distorted, small, or noticeably pumps in response to drums or other short sounds, reduce Auto-Adapt first. If the processor is still being hit too hard, reduce Input Drive.
-
-If a plugin does not appear in your host, make sure you installed the correct format and architecture, then rescan the host's plugins.
-
-Install the foobar2000 version through **Preferences > Components** using the `.fb2k-component` package. Do not unpack it and copy a DLL manually.
-
-If you have an older project that used the pre-1.5 CLAP version, read the [CLAP upgrade note](../CHANGELOG.md#clap-upgrade-note) before replacing the old plugin.
+- **Too dense, distorted or pumping:** reduce Auto-Adapt, then use Input Drive to adjust how hard Core is fed.
+- **Delay during monitoring:** remove Core from the live monitor path or use it after recording.
+- **Plugin not listed:** check the format and architecture, the installation folder and your host's rescan procedure.
+- **Access problem:** try the generic host controls if available. Report the host, format, screen reader and exact keyboard sequence to info@lanesaudio.com.
 
 ## Frequently asked questions
 
 ### Is there a safe range for Auto-Adapt?
 
-There is a forgiving part of every Mode, but Core does not define one percentage as universally “safe.” Input level, source dynamics, spectral balance, and the selected Mode all change how much authority is useful.
-
-Start lower, listen, and move upward until the processor is doing the job you want. If the sound gets smaller, fuzzy, edgy, over-flattened, or simply less interesting, turn it back down.
-
-For Smooth Limiter in particular, remember that Auto-Adapt is only half of the experiment: Input Drive determines how hard you are actually hitting the limiter.
-
-### For all this Auto-Adapt talk, why is maximum Auto-Adapt distorting my audio? That's not adapting—that's breaking!
-
-At 100%, Stream is deliberately aggressive, but obvious rasp or broadband crunch is not the goal. The upper Stream range coordinates Density drive, makeup, multiband processing and musical limiting so the delivery limiter need not create the loudness by itself.
-
-That does not make 100% universally appropriate. Extremely bright, clipped, noisy, or already-flattened material can still become edgy, over-compressed, or simply less enjoyable when the processor is given maximum authority. If that happens, turn Auto-Adapt down.
-
-A useful distinction is between **aggressive control** and **unwanted breakup**. Flattened transients or a very dense presentation can be intentional at the top of Stream. Repeated ducking of sustained vocals in response to percussion, a raspy voice, fuzzy consonants, or sustained broadband crunch are undesirable, not sounds Core needs in order to become loud.
-
-Auto-Adapt is not a quality control where 100% means "best." It is an authority control. Lower settings ask Core to do less; higher settings allow it to become progressively more assertive. The right setting is the one that gives you the result you actually want.
+There is no universal percentage. Input level, dynamics, tonal balance and Mode matter. For Smooth Limiter, Input Drive is especially important. At very high Stream settings, some flattening is intentional, but raspy vocals, sustained crunch or audible pumping are reasons to back off.
 
 ### What's the difference between multiband compression and Density?
 
-Multiband compression breaks the audio into frequency bands, similar to the bands you might find on an EQ—even something as simple as bass and treble.
+Multiband compression divides audio into frequency bands and compresses them separately. In Core, Density refers to that processing working alongside related peak shaping and tonal control. It is not another user-adjustable control.
 
-Each band can then be compressed differently.
+### Should every higher Auto-Adapt setting measure louder?
 
-That changes the density of the sound: how full it feels, how evenly different parts sit together, and which parts are brought forward.
-
-In OptiLab, Density is the broader result of that process and the other processing that works alongside it.
-
-### Should every higher Auto-Adapt setting always measure louder?
-
-Auto-Adapt coordinates the processing stages as their authority develops within each Mode. In Stream, the starting sound develops toward the stronger upper range. It is not a calibrated loudness ramp, and more intense does not always mean a higher meter reading.
-
-The gain trajectory is intended to increase useful loudness in Stream without requiring every recording to reach an identical meter reading. On unusually stressed material, a higher setting can occasionally measure a little softer because the processor is preventing a worse failure. Safety wins over forcing a perfectly increasing meter reading on every possible signal.
+No. Auto-Adapt coordinates processing, not a calibrated loudness ramp. Some material can measure softer at higher settings when peaks or excessive frequency buildup are better controlled.
 
 ## The story behind Core
 
@@ -288,10 +212,6 @@ So it would be misleading to say AI merely typed Derek's design, and it would be
 
 That is the version I think gives everybody the right amount of credit.
 
-### What is OptiLab Producer, and when will it be released?
+## Acknowledgments
 
-OptiLab Producer is the larger version of the OptiLab system I am developing for people who want more control and feedback than Core is meant to provide. Core will remain the deliberately simple version.
-
-When will Producer be released? Short version: who knows?
-
-More useful version: it is real and actively developed, but there are practical decisions to make before a public release makes sense, including distribution, platform builds, signing, support, and cost. A Mac version, if any, is part of that same discussion. There is no release date yet.
+Special thanks to Chris Johnson of [Airwindows](https://www.airwindows.com/), whose PurestDrive algorithm contributes to OptiLab Core's transparent peak control in Stream polish. His work demonstrates how thoughtful, computationally efficient DSP can achieve remarkably musical results. The Airwindows-derived code is used under the MIT license.

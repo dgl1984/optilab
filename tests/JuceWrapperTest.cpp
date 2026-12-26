@@ -20,8 +20,6 @@ void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-// Exercise the editor attachment, host parameter, processor cache, and live DSP
-// together. Direct Core parameter tests cannot detect a disconnected UI slider.
 void testUnpreparedPassthrough() {
     OptiLabCoreAudioProcessor processor;
     juce::MidiBuffer midi;
@@ -89,6 +87,47 @@ void testLiveModeLatency() {
     processor.removeListener(&listener);
 }
 
+void testStateRestoreQuantization() {
+    constexpr double rate = 48000.0;
+    OptiLabCoreAudioProcessor processor;
+    processor.prepareToPlay(rate, 64);
+    OptiLabCore reference;
+    auto params = OptiLabCore::defaultParameters(OptiLabCore::Mode::StreamPolish);
+    reference.setParameters(params);
+    reference.prepare(rate);
+    juce::MidiBuffer midi;
+    juce::AudioBuffer<float> buffer(2, 64);
+    auto compare = [&] {
+        float expectedL[64], expectedR[64];
+        for (int i = 0; i < 64; ++i) {
+            const float left = float(.2 * std::sin(i * .13));
+            const float right = float(.15 * std::cos(i * .07));
+            buffer.setSample(0, i, left); buffer.setSample(1, i, right);
+            const auto expected = reference.processSample(left, right);
+            expectedL[i] = expected.first; expectedR[i] = expected.second;
+        }
+        processor.processBlock(buffer, midi);
+        for (int i = 0; i < 64; ++i)
+            require(buffer.getSample(0, i) == expectedL[i] && buffer.getSample(1, i) == expectedR[i],
+                    "Saved-state quantization did not match the active host parameter");
+    };
+    for (int i = 0; i < 32; ++i) compare();
+    auto state = processor.state().copyState();
+    const float fineDrive = 0.000005f;
+    state.getChildWithProperty("id", "inputDrive").setProperty("value", fineDrive, nullptr);
+    auto xml = state.createXml();
+    juce::MemoryBlock saved;
+    juce::AudioProcessor::copyXmlToBinary(*xml, saved);
+    processor.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+    params.inputDriveDb = processor.state().getRawParameterValue("inputDrive")->load();
+    std::cout << "Fine restored drive requested=" << fineDrive << " actual=" << params.inputDriveDb << "\n";
+    require(params.inputDriveDb == 0.0, "Saved input drive was not quantized to its published step");
+    reference.setParameters(params);
+    for (int i = 0; i < 64; ++i) compare();
+}
+
+// Exercise the editor attachment, host parameter, processor cache, and live DSP
+// together. Direct Core parameter tests cannot detect a disconnected UI slider.
 void testLiveAdaptSlider() {
     constexpr double rate = 48000.0;
     constexpr int blockSize = 512;
@@ -163,6 +202,7 @@ int main() {
     try {
         juce::ScopedJuceInitialiser_GUI gui;
         testUnpreparedPassthrough();
+        testStateRestoreQuantization();
         testLiveAdaptSlider();
         testLiveModeLatency();
         OptiLabCoreAudioProcessor processor;

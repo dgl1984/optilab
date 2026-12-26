@@ -50,15 +50,20 @@ int main() {
         require(loaded.sampleRate == original.sampleRate && loaded.channels == original.channels, "WAV metadata round-trip failed");
         require(loaded.samples == original.samples, "Float WAV sample round-trip failed");
 
-        {
-            std::ofstream out(truncated, std::ios::binary);
-            out.write("RIFF", 4); writeU32(out, 1000); out.write("WAVE", 4);
-            out.write("data", 4); writeU32(out, 0xffffffffu);
+        // Keep container truncation distinct from the unsupported chunk sentinel.
+        for (const auto riffSize : {std::uint32_t{1000}, std::uint32_t{12}}) {
+            {
+                std::ofstream out(truncated, std::ios::binary);
+                out.write("RIFF", 4); writeU32(out, riffSize); out.write("WAVE", 4);
+                out.write("data", 4); writeU32(out, 0xffffffffu);
+            }
+            const std::string expected = riffSize == 1000
+                ? "RIFF size exceeds the WAV file length" : "Unsupported WAV chunk size";
+            bool rejected = false;
+            try { (void)readWavFile(truncated); }
+            catch (const std::runtime_error& error) { rejected = error.what() == expected; }
+            require(rejected, "Malformed WAV did not reach the intended size guard");
         }
-        bool rejected = false;
-        try { (void)readWavFile(truncated); }
-        catch (const std::runtime_error&) { rejected = true; }
-        require(rejected, "Malformed oversized WAV chunk was not rejected");
 
         for (const auto declaredSize : {std::uint32_t{0}, std::uint32_t{4},
                 static_cast<std::uint32_t>(fs::file_size(roundTrip) - 16)}) {

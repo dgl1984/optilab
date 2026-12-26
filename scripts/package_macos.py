@@ -1,5 +1,5 @@
-# Packaging adapted from Victor Tsaran's Tone Trace macOS port.
 #!/usr/bin/env python3
+# Packaging adapted from Victor Tsaran's Tone Trace macOS port.
 """Sign a staged OptiLab Core macOS release and build its installer and disk image.
 
 The disk image holds "Install OptiLab Core.pkg" beside the manual and licences.
@@ -116,7 +116,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Sign staged OptiLab Core macOS release and build its disk image.")
     ap.add_argument("--portable", type=Path, required=True, help="Staged release directory from stage_macos.py.")
     ap.add_argument("--output-dir", type=Path, required=True, help="Directory for the .dmg and SHA256SUMS.txt.")
-    ap.add_argument("--version", required=True, help="OptiLab Core version, e.g. 1.2.0.")
+    ap.add_argument("--version", required=True, help="OptiLab Core version, e.g. 2.0.0.")
     ap.add_argument("--release", action="store_true", help="Stage final-named artifacts after maintainer acceptance.")
     args = ap.parse_args()
 

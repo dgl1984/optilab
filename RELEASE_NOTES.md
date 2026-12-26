@@ -1,16 +1,16 @@
-# OptiLab Core 1.7.0
+# OptiLab Core 2.0.0
 
-While I've been pleased with what previous versions of Core were capable of, some regressions that escaped my attention caused the processor to gradually stray from my original design.
-
-One particularly significant mistake on my part resulted in adaptive bass restoration gradually being reduced as other forms of processing were introduced. Auto-Adapt was never intended to be a crossfade between one type of processing and another, but rather a way of progressively introducing more processing, with each stage working in conjunction with the others.
-
-Version 1.7 returns to that philosophy while building upon many of the improvements introduced along the way.
+Version 2.0 marks a substantial change in the way Core processes audio since 1.6. Some earlier regressions caused the processor to drift from my original idea of Auto-Adapt. Instead of gradually replacing one type of processing with another, 2.0 lets the stages work together as their authority increases.
 
 ## What's new
 
-- **Stream polish:** improved automatic leveling, restored adaptive bass processing and better handling of bright or harsh recordings. Cleaner sustained vocals and speech at higher processing intensities, while preserving percussion impact.
-- **Podcast / Talk Radio:** formerly known as Podcast Leveler, with improved leveling of speakers and recordings with widely varying volumes. A fuller, warmer sound at higher Auto-Adapt settings, with improved clarity and presence that adapts to the incoming audio.
-- **Smooth Limiter:** improved peak control while preserving musical detail and dynamics, better handling of demanding bass and percussion, and a wider range from gentle mastering to more aggressive processing.
-- **General improvements:** cleaner results when Core is driven hard, processing efficiency and stability improvements, and an updated REAPER JSFX version with the processing improvements introduced in 1.7.
+- **Stream polish:** a gentler starting point, restored adaptive bass, coordinated leveling, smoother introduction of multiband processing and peak rounding with Airwindows PurestDrive. Higher settings retain the more assertive broadcast sound.
+- **Podcast / Talk Radio:** a reworked approach to leveling speech, controlling bass and restoring clarity. This mode now prioritizes the sound over the original minimum-latency design.
+- **Smooth Limiter:** revised musical peak control and shared final delivery protection, from gentle limiting to more aggressive processing.
+- **Across Core:** processing efficiency and stability work, plus an updated REAPER JSFX companion. Special thanks to Gianluca for the extensive native performance optimization.
 
-The familiar three controls remain. See the [changelog](CHANGELOG.md) for the full notes and acknowledgments, and the [user guide](docs/USER_GUIDE.md) for more about using Core. Check the published downloads for available formats; technical compatibility and validation details are in the [testing documentation](TESTING.md) and [release procedure](RELEASING.md).
+## Upgrading from 1.6
+
+Core still has the same three controls: Mode, Input Drive and Auto-Adapt. Existing settings may recall correctly yet sound different, and processing latency can change. There is no single conversion between 1.6 and 2.0 settings. Keep the old version and project backups, and listen again before replacing a working setup. Maximum Auto-Adapt is intentionally aggressive, not a quality setting.
+
+See the [user guide](docs/USER_GUIDE.md) for getting started and the [changelog](CHANGELOG.md) for details and acknowledgments. Check the published downloads for available formats.

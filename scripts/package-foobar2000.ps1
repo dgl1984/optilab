@@ -60,6 +60,7 @@ $entries = [ordered]@{
     'x64/foo_optilab_core.dll' = $x64Dll
     'LICENSE' = (Join-Path $repositoryRoot 'LICENSE')
     'NOTICE' = (Join-Path $repositoryRoot 'NOTICE')
+    'AIRWINDOWS_LICENSE.txt' = (Join-Path $repositoryRoot 'Licenses\AIRWINDOWS_LICENSE.txt')
     'sdk-license.txt' = (Join-Path $repositoryRoot 'native\third_party\foobar2000-sdk\sdk-license.txt')
 }
 foreach ($file in $entries.Values) {

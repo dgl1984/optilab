@@ -1,6 +1,6 @@
+#include <memory>
 #include "OptiLabUnifiedGainPlanner.h"
 #include "OptiLabCorePipeline.h"
-#include <cstdlib>
 #include <iostream>
 #include <cmath>
 #include <stdexcept>

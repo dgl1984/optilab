@@ -1,12 +1,12 @@
 // @description OptiLab Core
-// @version 1.7.0
+// @version 2.0.0
 // @author LanesAudio
 // @about
 //   OptiLab Core is a three-control broadcast and mastering processor.
 // @changelog
-//   v1.7.0
-//   - Updated native-equivalent processing and variable latency.
-//   - Preserves 1.6 controls, graphics and saved-session slider meanings.
+//   v2.0.0
+//   - Reworked all three modes; processing and latency differ from 1.6.
+//   - Retains controls, graphics and slider meanings; recheck old settings.
 //   v1.6.0
 //   - Podcast uses the sharpest Density crossovers from 90% Auto-Adapt.
 //   v1.5.0
@@ -18,6 +18,28 @@
 //   Donations: https://paypal.me/dgl1984
 //   Contact: info@lanesaudio.com
 // @license Apache-2.0 with Commons Clause (https://commonsclause.com/). See LICENSE.
+// Airwindows PurestDrive portion is MIT-licensed; copyright (c) 2016 Airwindows.
+// MIT License
+// 
+// Copyright (c) 2018 Chris Johnson
+// 
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+// 
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+// 
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
 // @provides
 //   optilab_core.jsfx
 desc:OptiLab Core (LanesAudio)
@@ -133,42 +155,9 @@ function se_process(mid side maximum_extra) local(band_mid band_side magnitude p
  );
 );
 
-function cf_reset() local(i)
-(
- cf_write=cf_head=cf_count=cf_clock=0;
- i=0;loop(2048,cf_lbuf[i]=cf_rbuf[i]=cf_rlbuf[i]=cf_rrbuf[i]=0;cf_dbuf[i]=cf_gbuf[i]=1;i+=1;);
-);
-
-function cf_configure(delay)
-(
- delay=clamp(delay,0,2047);
- delay!==cf_delay ? (cf_delay=delay;cf_reset(););
-);
-
 function absmax2(a b)
 (
   max(abs(a), abs(b));
-);
-
-function cf_process(il ir ref_l ref_r drive gain) local(peak back tail read)
-(
- peak=absmax2(il,ir);
- cf_delay===0 ? (
-  cf_out_l=il;cf_out_r=ir;cf_out_rl=ref_l;cf_out_rr=ref_r;cf_out_drive=drive;cf_out_gain=gain;cf_peak=peak;
- ) : (
-  while(
-   cf_count>0 && cf_clock-cf_times[cf_head]>cf_delay ? (cf_head=(cf_head+1)%2048;cf_count-=1;1;) : 0;
-  );
-  while(
-   back=(cf_head+cf_count-1)%2048;
-   cf_count>0 && cf_peaks[back]<=peak ? (cf_count-=1;1;) : 0;
-  );
-  tail=(cf_head+cf_count)%2048;cf_peaks[tail]=peak;cf_times[tail]=cf_clock;cf_clock+=1;cf_count+=1;
-  read=cf_write-cf_delay;read<0 ? read+=2048;
-  cf_out_l=cf_lbuf[read];cf_out_r=cf_rbuf[read];cf_out_rl=cf_rlbuf[read];cf_out_rr=cf_rrbuf[read];cf_out_drive=cf_dbuf[read];cf_out_gain=cf_gbuf[read];
-  cf_lbuf[cf_write]=il;cf_rbuf[cf_write]=ir;cf_rlbuf[cf_write]=ref_l;cf_rrbuf[cf_write]=ref_r;cf_dbuf[cf_write]=drive;cf_gbuf[cf_write]=gain;
-  cf_write=(cf_write+1)%2048;cf_peak=cf_peaks[cf_head];
- );
 );
 
 function db2lin(db)
@@ -228,6 +217,14 @@ function onepole_lp(x a) instance(z)
 (
   z += a * (x - z);
   z;
+);
+
+function onepole_bilinear_lp(x a) instance(z) local(v y)
+(
+  v=(x-z)*a;
+  y=v+z;
+  z=y+v;
+  y;
 );
 
 function onepole_lp2(x a) instance(z1 z2)
@@ -430,49 +427,14 @@ function smooth_drive_rounder(x amt) instance(prev_sat) local(sat apply y)
   );
 );
 
-function adaptive_stereo_width_gain(mid_det side_det extra_request) instance(mid_fast mid_slow mid_env side_env gain) local(ratio transient side_gate level_gate narrowness character ratio_cap target_gain)
+// Airwindows PurestDrive, copyright (c) 2016 Airwindows / Chris Johnson.
+// MIT; full notice at the top of this standalone effect.
+function purest_drive(x amt) instance(prev_sat) local(sat mix)
 (
-  mid_det > mid_fast ? (
-    mid_fast = mid_det + width_mid_fast_attack * (mid_fast - mid_det);
-  ) : (
-    mid_fast = mid_det + width_mid_fast_release * (mid_fast - mid_det);
-  );
-
-  mid_det > mid_slow ? (
-    mid_slow = mid_det + width_mid_slow_attack * (mid_slow - mid_det);
-  ) : (
-    mid_slow = mid_det + width_mid_slow_release * (mid_slow - mid_det);
-  );
-
-  mid_det > mid_env ? (
-    mid_env = mid_det + width_level_attack * (mid_env - mid_det);
-  ) : (
-    mid_env = mid_det + width_level_release * (mid_env - mid_det);
-  );
-
-  side_det > side_env ? (
-    side_env = side_det + width_level_attack * (side_env - side_det);
-  ) : (
-    side_env = side_det + width_level_release * (side_env - side_det);
-  );
-
-  ratio = side_env / max(mid_env, 0.000001);
-  transient = clamp((mid_fast / max(mid_slow, 0.000001) - 1) * 1.5, 0, 1);
-  side_gate = clamp((ratio - 0.012) * 20.8333333333333, 0, 1);
-  level_gate = clamp((mid_env - 0.001) * 111.111111111111, 0, 1);
-  narrowness = clamp((0.45 - ratio) * 2.85714285714286, 0, 1);
-  character = clamp(0.35 + 0.40 * transient + 0.25 * narrowness, 0, 1);
-  ratio_cap = ratio > 0.000001 ? clamp((0.92 / ratio - 1) / max(extra_request, 0.000001), 0, 1) : 1;
-  target_gain = side_gate * level_gate * character * ratio_cap;
-
-  target_gain < gain ? (
-    gain = target_gain + width_gain_reduce * (gain - target_gain);
-  ) : (
-    gain = target_gain + width_gain_restore * (gain - target_gain);
-  );
-
-  gain = min(gain, ratio_cap);
-  gain;
+  sat = sin(x);
+  mix = abs(prev_sat + sat) * 0.5 * amt;
+  prev_sat = sat;
+  x * (1 - mix) + sat * mix;
 );
 
 function hard_limit(x ceiling)
@@ -488,8 +450,8 @@ function reset_phase_state() local(i)
 function cp_reset_hybrid() local(i)
 (
   hybrid_write=0; hybrid_clock=0; hybrid_energy_write=0; hybrid_energy_count=0;
-  hybrid_ref_sum=0; hybrid_delta_sum=0; hybrid_burden_accept=1; hybrid_gain=1;
-  hybrid_limiter_active_count=0; hybrid_limiter_window_tracked=0;
+  hybrid_ref_sum=0; hybrid_delta_sum=0; hybrid_burden_accept=1;
+
   hybrid_candidate_prev=0; hybrid_event_start_abs=-1;
   hybrid_onset1=-1000000000; hybrid_onset2=-1000000000; hybrid_onset3=-1000000000;
   i=0; loop(hybrid_buf_len,
@@ -531,17 +493,22 @@ local(w rd i demand release_now persistence blend)
  l=clamp(l,-1000000000000,1000000000000);r=clamp(r,-1000000000000,1000000000000);w=buf+wr*6;
  w[0]=l;w[1]=r;w[2]=ref_l;w[3]=ref_r;w[4]=prior;w[5]=post_drive;
  sust_l+=sust_coeff*(l-sust_l);sust_r+=sust_coeff*(r-sust_r);
- sustained_peak=max(sustained_peak,max(abs(sust_l),abs(sust_r)));peak=max(peak,max(abs(l),abs(r)));
+ sustained_peak=max(sustained_peak,max(abs(sust_l),abs(sust_r)));
+ !only ? peak=max(peak,max(abs(l),abs(r)));
  count1-=1;count1===0 ? (
-  fast[fp]=peak>musical_target ? musical_target/peak : 1;fp=(fp+1)%fast_n;
-  target=1;i=0;loop(fast_n,target=min(target,fast[i]);i+=1;);
-  peak=0;count1=div1;count2-=1;count2===0 ? (
-   slow[sp]=sustained_peak>musical_target ? musical_target/sustained_peak : 1;sp=(sp+1)%18;
+  !only ? (
+   fast[fp]=peak>musical_target ? musical_target/peak : 1;fp+=1;fp>=fast_n ? fp=0;
+   target=1;i=0;loop(fast_n,target=min(target,fast[i]);i+=1;);
+   peak=0;
+  );
+  count1=div1;count2-=1;count2===0 ? (
+   slow[sp]=sustained_peak>musical_target ? musical_target/sustained_peak : 1;sp+=1;sp>=18 ? sp=0;
    slow_target=1;i=0;loop(18,slow_target=min(slow_target,slow[i]);i+=1;);
    sustained_peak=0;count2=8;
   );
  );
- fast_smooth+=attack*(target-fast_smooth);slow_smooth+=smooth_slow*(slow_target-slow_smooth);
+ !only ? fast_smooth+=attack*(target-fast_smooth);
+ slow_smooth+=smooth_slow*(slow_target-slow_smooth);
  demand=only ? slow_smooth : min(fast_smooth,slow_smooth);
  release_now=release;
  program_release_amount>0 ? (
@@ -553,18 +520,20 @@ local(w rd i demand release_now persistence blend)
  demand=min(1,musical_gain);gain=demand<gain ? demand : gain+release_now*(demand-gain);gain=min(gain,1);
  rd=wr-delay;rd<0 ? rd+=n;rd=buf+rd*6;
  up_out_l=rd[0]*gain;up_out_r=rd[1]*gain;up_ref_l=rd[2];up_ref_r=rd[3];up_prior=rd[4]*gain;up_drive=rd[5];
- wr=(wr+1)%n;
+ wr+=1;wr>=n ? wr=0;
 );
 
 function reset_dynamic_state() local(i)
 (
+  dfb_authority=dfb_power=dfb_residual=0;
  tonal.up_reset(); final_planner.up_reset();
  i=0;loop(8,memset(7100000+i*9+5,0,4);i+=1;);
  cp_reset_hybrid();
  se_reset();
-  cf_reset();
+
 cf_lp1_l.x1=cf_lp1_l.x2=cf_lp1_l.y1=cf_lp1_l.y2=0;
 cf_lp1_r.x1=cf_lp1_r.x2=cf_lp1_r.y1=cf_lp1_r.y2=0;
+podcast_top_mix=p080===1 ? 1 : 0;
 cf_lp2_l.x1=cf_lp2_l.x2=cf_lp2_l.y1=cf_lp2_l.y2=0;
 cf_lp2_r.x1=cf_lp2_r.x2=cf_lp2_r.y1=cf_lp2_r.y2=0;
 
@@ -577,13 +546,12 @@ cf_lp2_r.x1=cf_lp2_r.x2=cf_lp2_r.y1=cf_lp2_r.y2=0;
   startup_activity = 0;
   agc_target = db2lin(c08);
   gate_prog_env = 0;
+  stream_gate_l.x1=stream_gate_l.x2=stream_gate_l.y1=stream_gate_l.y2=0;
+  stream_gate_r.x1=stream_gate_r.x2=stream_gate_r.y1=stream_gate_r.y2=0;
   gate_state = 0;
   gate_closed_memory = 0;
   gate_reopen_env = 0;
   gate_reopen_pulse = 0;
-  agc_attack_assist_state = 0;
-  agc_surge_catch_state = 0;
-  agc_makeup_guard_state = 0;
 
   agc_low_env.e = 0;
   agc_high_env.e = 0;
@@ -597,17 +565,11 @@ cf_lp2_r.x1=cf_lp2_r.x2=cf_lp2_r.y1=cf_lp2_r.y2=0;
   pre_r.x1 = 0; pre_r.primed = 0;
   deemph_l.x1 = 0; deemph_l.primed = 0;
   deemph_r.x1 = 0; deemph_r.primed = 0;
-  adaptive_width.mid_fast = 0;
-  adaptive_width.mid_slow = 0;
-  adaptive_width.mid_env = 0;
-  adaptive_width.side_env = 0;
-  adaptive_width.gain = 0;
 
   post_agc_round_l.prev_sat = 0;
   post_agc_round_r.prev_sat = 0;
   post_xt2_round_l.prev_sat = 0;
   post_xt2_round_r.prev_sat = 0;
-
 
   hp30_l.z = 0; hp30_r.z = 0;
   i=0;loop(3,cp_extra_l[i]=cp_extra_r[i]=0;i+=1;);
@@ -682,13 +644,7 @@ mb_clip6_r.dc_z=0;
 
   adaptive_cpu_count = 15;
   adaptive_cpu_tick = 1;
-  at_presence_gain_target_cached = 1;
-  at_air_gain_target_cached = 1;
 
-  legacy_adapt_bass_lp_l.z1 = 0; legacy_adapt_bass_lp_l.z2 = 0;
-  legacy_adapt_bass_lp_r.z1 = 0; legacy_adapt_bass_lp_r.z2 = 0;
-  legacy_adapt_bass_env.e = 0; legacy_adapt_prog_env.e = 0;
-  legacy_adapt_bass_gain = 1;
   adapt_bass_model_primed = 0;
   adapt_bass_model_age_samples = 0;
   adapt_bass_model_deep_env.e = 0;
@@ -745,8 +701,6 @@ mb_clip6_r.dc_z=0;
   adapt_bass_model_useful_target_db_cached = 0;
   adapt_bass_model_voice_gain = 1;
   adapt_bass_model_voice_target_cached = 1;
-  adapt_bass_model_deep_ratio_db = 0;
-  adapt_bass_model_useful_ratio_db = 0;
   adapt_bass_model_deep_raw_db = 0;
   adapt_bass_model_useful_raw_db = 0;
   bass_peak_l.x1 = 0; bass_peak_l.x2 = 0; bass_peak_l.y1 = 0; bass_peak_l.y2 = 0;
@@ -780,7 +734,6 @@ ub_cslow6.z=0;
   us_prev5_l = 0; us_prev5_r = 0; us_prev25_l = 0; us_prev25_r = 0;
   us_prev6_l = 0; us_prev6_r = 0; us_prev26_l = 0; us_prev26_r = 0;
 
-  fcs_wrpos = 0;
   snub_wrpos = 0;
   master_wrpos = 0;
   master_startup_armed = 1;
@@ -792,6 +745,7 @@ ub_cslow6.z=0;
   delivery_wrpos = 0;
   cp_quiet_count=delivery_detector_taps;
   delivery_gain = 1;
+  delivery_mono_countdown = 0;
   delivery_sust_l = 0; delivery_sust_r = 0; delivery_sust_peak = 0;
   delivery_sust_target = 1; delivery_sust_smoothed = 1;
   delivery_sust_wrpos = 0; delivery_sust_counter = delivery_sust_chunk_spl;
@@ -806,15 +760,17 @@ ub_cslow6.z=0;
     i += 1;
   );
   i = 0;
-  loop(delivery_detector_taps,
+  delivery_hist_head=0;
+  loop(2*delivery_detector_taps,
     delivery_hist_l[i] = 0; delivery_hist_r[i] = 0;
     i += 1;
   );
-  i = 0;
-  loop(fcs_buf_len,
-    fcs_buf_l[i] = 0; fcs_buf_r[i] = 0; fcs_buf_ol[i] = 0; fcs_buf_or[i] = 0;
-    i += 1;
+  i=0;
+  loop(delivery_block_count,
+    delivery_active_blocks[i]=0;
+    i+=1;
   );
+  delivery_active_total=0;
   i = 0;
   loop(snub_buf_len,
     snub_p1_l[i] = 0; snub_p1_r[i] = 0; snub_p2_l[i] = 0; snub_p2_r[i] = 0;
@@ -862,7 +818,7 @@ function coh_lr4_config(base) local(stage band sb freq q p)
   q = 0.70710678118654752440;
   stage = 0;
   loop(5,
-    freq = min(coh_lr_freqs[stage]*c10*0.01,srate_safe*0.45);
+    freq = min(core_mode===0 && stage===0 ? 150 : coh_lr_freqs[stage]*c10*0.01,srate_safe*0.45);
     sb = base + (4*stage + stage*(stage-1)*0.5)*9;
     p = sb; coh_biquad_set_lp(p,freq,q); p += 9; coh_biquad_set_lp(p,freq,q);
     p = sb+18; coh_biquad_set_hp(p,freq,q); p += 9; coh_biquad_set_hp(p,freq,q);
@@ -880,7 +836,7 @@ function coh_lr8_config(base) local(stage band section sb freq ql qh q p)
   ql = 0.54119610014619698440; qh = 1.3065629648763765279;
   stage = 0;
   loop(5,
-    freq = min(coh_lr_freqs[stage]*c10*0.01,srate_safe*0.45);
+    freq = min(core_mode===0 && stage===0 ? 150 : coh_lr_freqs[stage]*c10*0.01,srate_safe*0.45);
     sb = base + (8*stage + stage*(stage-1))*9;
     section = 0;
     loop(4,
@@ -950,6 +906,31 @@ function biquad_lp_set(freq q) instance(a0 a1 a2 b1 b2) local(w0 cw sw alpha nor
   a2 = a0;
   b1 = (-2 * cw) * norm;
   b2 = (1 - alpha) * norm;
+);
+
+function biquad_bp_set(freq q) instance(a0 a1 a2 b1 b2) local(w alpha norm)
+(
+  w = 2*$pi*min(freq,srate_safe*0.45)/srate_safe;
+  alpha = sin(w)/(2*q);
+  norm = 1/(1+alpha);
+  a0 = alpha*norm;
+  a1 = 0;
+  a2 = -a0;
+  b1 = -2*cos(w)*norm;
+  b2 = (1-alpha)*norm;
+);
+
+function stream_refine_recovery(gain target release) local(knee excess span x)
+(
+  target <= gain ? release : (
+    knee = gain*1.6;
+    excess = target-knee;
+    span = max(knee,0.000001);
+    excess >= span ? release : (
+      x = excess <= 0 ? 0 : smoothstep01(excess/span);
+      release + stream_agc_refinement_weight*(1-x)*(stream_recovery_slow-release);
+    );
+  );
 );
 
 function biquad_peak_set(freq q gain_db) instance(a0 a1 a2 b1 b2) local(A w0 cw sw alpha b0 bb1 bb2 aa0 aa1 aa2 norm)
@@ -1037,15 +1018,10 @@ function fm_deemph(y k) instance(x1 primed) local(x)
 function update_mode_latency_policy()
 (
  tonal.up_timing(hybrid_limiter_spl,c16);
+ tonal.musical_target=final_planner.musical_target=core_mode===2 ? ceiling : pow(10,-0.36/20)*pow(10,-0.65/20);
  program_release_amount=core_mode===1 ? clamp(c37/6,0,1)*(1-c41) : 0;
  pdc_delay=rate_supported ? mastering_lookahead_samps+effective_snubber_lookahead+hybrid_classifier_spl+tonal.delay+final_planner.delay+delivery_lookahead_spl : 0;
  pdc_bot_ch=0;pdc_top_ch=2;
-);
-
-function core_stage(x a b) local(t)
-(
-  t = clamp((x-a)/max(b-a,0.000001),0,1);
-  t*t*(3-2*t);
 );
 
 function cp_inward_float_ceiling(x) local(exponent unit scaled integer fraction rounded step)
@@ -1061,9 +1037,12 @@ function update_derived_params() local(dpos dneg)
 (
  p004!==core_phase_last ? (reset_phase_state();core_phase_last=p004;);
  core_phase_stages=p004*2;
- cp_i=0;loop(12,
-  cp_t=tan($pi*clamp(cp_freq[cp_i]*c17*0.01,5,srate_safe*0.45)/srate_safe);
-  cp_coeff[cp_i]=(cp_t-1)/(cp_t+1);cp_i+=1;
+ cp_coeff_valid && cp_coeff_rate===srate_safe && cp_coeff_c17===c17 ? 0 : (
+   cp_i=0;loop(12,
+    cp_t=tan($pi*clamp(cp_freq[cp_i]*c17*0.01,5,srate_safe*0.45)/srate_safe);
+    cp_coeff[cp_i]=(cp_t-1)/(cp_t+1);cp_i+=1;
+   );
+   cp_coeff_valid=1;cp_coeff_rate=srate_safe;cp_coeff_c17=c17;
  );
 
   shape_rec_block_size = 16;
@@ -1078,7 +1057,6 @@ function update_derived_params() local(dpos dneg)
   p006 = floor(clamp(p006, 0, 1) + 0.5);
   p037 = clamp(p037, 0, 100);
   p038 = clamp(p038, 0, 100);
-  mb_limiter_depth_user = p038 * 0.01;
   p036 = clamp(p036, 0, 100);
   p039 = clamp(p039, 0, 100);
   upper_snubber = p050 * 0.01;
@@ -1097,22 +1075,25 @@ function update_derived_params() local(dpos dneg)
   mb_ref = ceiling * 0.985;
 
   effective_snubber_lookahead = (xt2_section_mode !== 3 && c03 > 0) ? min(snub_buf_len - 1, floor(srate_safe * c03 * 0.001 + 0.5)) : 0;
-  effective_final_lookahead = (final_section_mode !== 3 && c25 > 0) ? min(fcs_buf_len - 1, floor(srate_safe * c25 * 0.001 + 0.5)) : 0;
   mastering_lookahead_samps = core_mode === 2 ? min(master_buf_len - 1, floor(srate_safe * 0.010 + 0.5)) : 0;
   master_startup_prime_window = floor(srate_safe * 0.350 + 0.5);
   master_startup_active_thresh = db2lin(-70);
   delivery_lookahead_spl = min(delivery_buf_len - 2, max(2*delivery_detector_delay_spl+1,floor(srate_safe * 0.00150 + 0.5)));
   delivery_anticipation_spl = max(1, delivery_lookahead_spl - delivery_detector_delay_spl);
   delivery_ahead = 0;
-  loop(delivery_anticipation_spl + 1,
-    delivery_u = delivery_ahead / delivery_anticipation_spl;
-    delivery_shape[delivery_ahead] = delivery_u * delivery_u * (3 - 2 * delivery_u);
-    delivery_ahead += 1;
+  delivery_shape_valid && delivery_shape_anticipation===delivery_anticipation_spl ? 0 : (
+    loop(delivery_anticipation_spl + 1,
+      delivery_u = delivery_ahead / delivery_anticipation_spl;
+      delivery_shape[delivery_ahead] = delivery_u * delivery_u * (3 - 2 * delivery_u);
+      delivery_ahead += 1;
+    );
+    delivery_shape_valid=1;delivery_shape_anticipation=delivery_anticipation_spl;
   );
   delivery_release = exp(-1/max(1, srate_safe * 0.020));
   delivery_sust_div1 = srate_safe > 130000 ? 32 : srate_safe > 65000 ? 16 : 8;
   delivery_sust_chunk_spl = delivery_sust_div1 * 8;
-  delivery_sust_counter = delivery_sust_chunk_spl;
+  // Preserve the in-progress chunk across parameter changes; reset owns initialization.
+  delivery_sust_counter = min(delivery_sust_counter,delivery_sust_chunk_spl);
   delivery_sust_coeff = min(1, 2*$pi*500/srate_safe);
   delivery_sust_attack_delay = max(1, ceil(0.00120*srate_safe/delivery_sust_div1)*delivery_sust_div1);
   delivery_sust_smooth_coeff = min(1, (10/delivery_sust_attack_delay)/8);
@@ -1136,13 +1117,20 @@ function update_derived_params() local(dpos dneg)
   hybrid_min_gain=db2lin(-clamp(c34,0.1,6));
   hybrid_quiet_threshold=db2lin(-60);
   hybrid_guard_reject=max(c32,c09+0.1);
-  output_gain = db2lin(output_trim_db);
-  smooth_drive_rounder_amt = clamp(smooth_drive_rounder_pct, 0, 100) * 0.01;
-  post_agc_smooth_drive_amt = clamp(p021, 0, 25) * 0.01;
+  hybrid_ratio_shortcut=c09>-119.9 && hybrid_guard_reject<100;
+  hybrid_accept_ratio_safe=db2lin(c09*2)*(1-0.00000001);
+  hybrid_reject_ratio_safe=db2lin(hybrid_guard_reject*2)*(1+0.00000001);
+  post_agc_smooth_drive_amt = clamp(p021, 0, 25) * (core_mode===1 ? 0.04 : 0.01);
   post_xt2_smooth_drive_amt = clamp(p052, 0, 50) * 0.01;
-  post_agc_smooth_recovery_gain = db2lin(2.0 * clamp(p021, 0, 25) / 25.0);
+  // Stream gain follows PurestDrive; its input is unchanged.
+  post_agc_smooth_recovery_gain = core_mode===1 ? db2lin(2.0 * clamp((post_agc_smooth_drive_amt - 0.35) / 0.65, 0, 1)) : db2lin(2.0 * clamp(p021, 0, 25) / 25.0);
+  // Reduce Stream saturation independently of its calibrated output gain.
+  core_mode===1 ? post_agc_smooth_drive_amt *= 1 - 0.2 * smoothstep01(auto_adapt_pct / 25);
   post_xt2_smooth_recovery_gain = db2lin(2.0 * clamp(p052, 0, 50) / 50.0);
-  // Calibrate the level after nonlinear protection, before Stereo and Final.
+  // Stream calibration precedes feedback clipping; other modes retain their original routing.
+  dfb_fast=1-exp(-1/(srate_safe*0.008));
+  dfb_slow=1-exp(-1/(srate_safe*0.090));
+  dfb_knee_range=1-exp(-3*0.11512925464970229);
   density_output_gain = db2lin(clamp(p053, -12, 12));
 
   mb_clip_mix = p040 * 0.01;
@@ -1151,10 +1139,14 @@ function update_derived_params() local(dpos dneg)
 
   agc_mix = p009 * 0.01;
   agc_down_mix = agc_mix <= 0.50 ? agc_mix : 0.50 + (agc_mix - 0.50) * 0.40;
+  core_mode===1 ? agc_down_mix += (1-agc_down_mix)*clamp(c45,0,1);
   pd_release = p017 * 0.01;
   gate_reopen_strength = p020 * 0.01;
   gate_reopen_speed_sec = max(p019 * 0.001, 0.005);
-  gate_lin = db2lin(p018);
+  stream_agc_refinement_weight=core_mode===1 ? clamp(c44,0,1) : 0;
+  density_bass_relief=core_mode===1 ? clamp(c43,0,4.5) : 0;
+  low_event_shave_mix=0.35*(1-0.1*density_bass_relief/4.5);
+  gate_lin = db2lin(p018-3*stream_agc_refinement_weight);
   agc_lift_state_db = clamp(agc_lift_state_db, 0, stream_agc_lift_target_db);
   final_backoff_mix <= 0.0000001 ? final_backoff_db = 0;
   final_backoff_db = clamp(final_backoff_db, 0, 2 * final_backoff_mix);
@@ -1178,14 +1170,11 @@ function update_derived_params() local(dpos dneg)
   bass_clip = bass_section_active ? p033 * 0.01 : 0;
   bass_clip_density = bass_section_active ? p034 * 0.01 : 0;
 
-  prelimit_mix = p063 * 0.01;
-  clip_restraint = p064 * 0.01;
-
   clipper_style_work = floor(clamp(p062, 0, 7) + 0.5);
   clipper_ms_mode = clipper_style_work >= 4;
   clipper_style_base = clipper_ms_mode ? clipper_style_work - 4 : clipper_style_work;
   peak_only_final = clipper_style_base===0 && !clipper_ms_mode && p063>=99 && p064>=99 && p021<=0.001 && p052<=0.001 && abs(p053)<=0.001 && p080===0 && p061===0 && p069>=-0.001 && p069<=0.001;
-  prelimit_thresh = peak_only_final ? ceiling : ceiling*0.985;
+
   fcs_thresh_setting = peak_only_final ? ceiling : ceiling*0.985;
 
   agc_env_attack = exp(-1/(srate_safe * 0.045));
@@ -1196,6 +1185,7 @@ function update_derived_params() local(dpos dneg)
   upper_band_attack = exp(-1/(srate_safe * 0.0024));
   upper_mid_band_attack = exp(-1/(srate_safe * 0.0018));
   agc_release = exp(-1/(srate_safe * (0.080 + p016 * 0.085)));
+  stream_recovery_slow=exp(-1/(srate_safe*(0.080+p016*0.085)*5));
   agc_lift_attack_tick = exp(-64/max(1, srate_safe * 6.0));
   agc_lift_release_tick = exp(-64/max(1, srate_safe * 1.5));
   final_backoff_attack_tick = exp(-64/max(1, srate_safe * 1.8));
@@ -1212,7 +1202,6 @@ function update_derived_params() local(dpos dneg)
   mb_event_release_fast = exp(-1/max(1, srate_safe * 0.004*c39));
   mb_event_release_slow = exp(-1/max(1, srate_safe * 0.060*c39));
   final_threshold_smooth = exp(-1/(srate_safe * 0.010));
-  recomb_attack = exp(-1/(srate_safe * 0.0007));
 
   master_catch_attack = exp(-1/(srate_safe * 0.010));
   master_catch_release = exp(-1/(srate_safe * 0.150));
@@ -1231,7 +1220,7 @@ function update_derived_params() local(dpos dneg)
   gate_reopen_pulse_scale = 0.20 + 0.95 * gate_reopen_strength;
 
   gate_agc_drift_target = db2lin(-10);
-  gate_agc_drift_coeff = exp(-1/(srate_safe * 4.5));
+  gate_agc_drift_coeff = exp(-1/(srate_safe * (core_mode===1 ? 3 : core_mode===0 ? 1 : 4.5)));
 
   upper_snub_fast_a = 1 - exp(-1/(srate_safe * 0.00055));
   upper_snub_slow_a = 1 - exp(-1/(srate_safe * 0.018));
@@ -1240,13 +1229,13 @@ function update_derived_params() local(dpos dneg)
   upper_snub_gain_attack = exp(-1/(srate_safe * 0.00010));
   upper_snub_gain_release = exp(-1/(srate_safe * 0.0028));
 
-
   hpf30_a = 1 - exp(-2*$pi*c04/srate_safe);
   agc_split_a = 1 - exp(-2*$pi*c01/srate_safe);
+  core_mode===1 ? (agc_split_g=tan($pi*c01/srate_safe);agc_split_a=agc_split_g/(1+agc_split_g););
   cp_i=0;loop(4,coh_biquad_set_lp(7100000+cp_i*9,c01,0.70710678118654752440);cp_i+=1;);
   cp_i=4;loop(4,coh_biquad_set_hp(7100000+cp_i*9,c01,0.70710678118654752440);cp_i+=1;);
 
-  x1_a = 1 - exp(-2*$pi*150*c10*0.01/srate_safe);
+  x1_a = 1 - exp(-2*$pi*(core_mode===0 ? 150 : 150*c10*0.01)/srate_safe);
   x2_a = 1 - exp(-2*$pi*420*c10*0.01/srate_safe);
   x3_a = 1 - exp(-2*$pi*700*c10*0.01/srate_safe);
   x4_a = 1 - exp(-2*$pi*1600*c10*0.01/srate_safe);
@@ -1280,7 +1269,7 @@ function update_derived_params() local(dpos dneg)
 
   podcast_contour=core_mode===0 ? clamp((p009-25)/40,0,1) : 0;
   podcast_low_makeup1=db2lin(6*podcast_contour);
-  podcast_low_makeup2=db2lin(5*podcast_contour);
+  podcast_low_makeup2=db2lin(2*podcast_contour);
   base_b1_thresh_db = -9.5-4*podcast_contour;
   base_b2_thresh_db = -11.5-3*podcast_contour;
   base_b3_thresh_db = -13.0;
@@ -1305,9 +1294,9 @@ function update_derived_params() local(dpos dneg)
   lim_work5_db = lim_nat5_db + (lim_ctrl5_db - lim_nat5_db) * shape_hi_amt;
   lim_work6_db = lim_nat6_db + (lim_ctrl6_db - lim_nat6_db) * shape_hi_amt;
 
-  lim_work1_db-=c37-(c38);
+  lim_work1_db-=c37-(c38)-density_bass_relief;
   lim_work1 = db2lin(lim_work1_db);
-  lim_work2_db-=c37-(c38*0.5);
+  lim_work2_db-=c37-(c38*0.5)-density_bass_relief;
   lim_work2 = db2lin(lim_work2_db);
   lim_work3_db-=c37-(0);
   lim_work3 = db2lin(lim_work3_db);
@@ -1318,23 +1307,42 @@ function update_derived_params() local(dpos dneg)
   lim_work6_db-=c37-(0);
   lim_work6 = db2lin(lim_work6_db);
 
+  // These depend only on the recipe; evaluate once instead of per sample.
+  lim_quiet1 = lim_work1*(1-0.000000000001);
+  lim_quiet2 = lim_work2*(1-0.000000000001);
+  lim_quiet3 = lim_work3*(1-0.000000000001);
+  lim_quiet4 = lim_work4*(1-0.000000000001);
+  lim_quiet5 = lim_work5*(1-0.000000000001);
+  lim_quiet6 = lim_work6*(1-0.000000000001);
+  lim_soft_amt = 0.35;
+  lim_soft_shape = 0.75;
+
+  mb_clip_mix_work = clamp(mb_clip_mix, 0, 1);
+  mb_clip_amt3 = mb_clip_mix_work * 0.55;
+  mb_clip_amt4 = mb_clip_mix_work * 0.75;
+  mb_clip_amt5 = mb_clip_mix_work;
+  mb_clip_amt6 = mb_clip_mix_work;
+  mb_clip_th3 = mb_work_ref * 0.56;
+  mb_clip_th4 = mb_work_ref * 0.48;
+  mb_clip_th5 = mb_work_ref * 0.40;
+  mb_clip_th6 = mb_work_ref * 0.32;
+  dc3_amt = dc_cancel * 0.35;
+  dc4_amt = dc_cancel * 0.55;
+  dc5_amt = dc_cancel * 0.78;
+  dc6_amt = dc_cancel * 0.92;
+
   mb_presence_post_coeff = 0.42 - 0.16 * shape_hi_amt;
   mb_brilliance_post_coeff = 0.38 - 0.14 * shape_hi_amt;
   mb_presence_post = db2lin(p042 * mb_presence_post_coeff);
   mb_brilliance_post = db2lin(p043 * mb_brilliance_post_coeff);
 
-  const_db2lin_minus28 = db2lin(-28);
-  const_db2lin_minus18 = db2lin(-18);
-  const_db2lin_minus6 = db2lin(-6);
   const_db2lin_minus6_2 = db2lin(-6.2);
   const_db2lin_minus3_6 = db2lin(-3.6);
 
   b1_det_db2lin = db2lin(-bass_eq_work_db * 0.55 * bass_sc_relief - 1.00 * low_bass_floor);
   b2_det_db2lin = db2lin(-bass_eq_work_db * 0.35 * bass_sc_relief - 0.45 * low_bass_floor);
 
-  mb_comp_fork_cal_gain = 1;
   mb_limiter_fork_cal_gain = db2lin(-1.5 - 1.5 * mb_shape);
-  mb_limiter_handoff_cal_gain = 1;
 
   density_flat_db = -14.2;
   density_shape_amt = mb_shape * 0.55;
@@ -1345,9 +1353,9 @@ function update_derived_params() local(dpos dneg)
   b5_thresh_db = base_b5_thresh_db - 1.15 * shape_hi_amt;
   b6_thresh_db = base_b6_thresh_db - 1.35 * shape_hi_amt;
 
-  b1_thresh_db-=c37-(c38);
+  b1_thresh_db-=c37-(c38)-density_bass_relief;
   b1_thresh = db2lin(b1_thresh_db);
-  b2_thresh_db-=c37-(c38*0.5);
+  b2_thresh_db-=c37-(c38*0.5)-density_bass_relief;
   b2_thresh = db2lin(b2_thresh_db);
   b3_thresh_db-=c37-(0);
   b3_thresh = db2lin(b3_thresh_db);
@@ -1403,21 +1411,10 @@ function update_derived_params() local(dpos dneg)
   cp_boost_coupling=core_mode===1 ? adaptive_bass_coupling+0.15*clamp((adaptive_bass_coupling-0.20)/0.30,0,1) : adaptive_bass_coupling;
   adapt_bass_boost_scale = adaptive_bass_boost_curve(cp_boost_coupling);
   adapt_bass_cut_authority = adaptive_bass_cut_curve(adapt_bass_amount);
-  adapt_bass_lab_max_cut_db = 5.0 * adapt_bass_cut_authority;
 
   adapt_bass_lab_link = core_mode===1 ? 0 : clamp(p029 * 0.01, 0, 1);
 
   adapt_bass_withdraw_authority = adapt_bass_cut_authority;
-
-  legacy_adapt_bass_split_a = 1 - exp(-2*$pi*190/srate_safe);
-  legacy_adapt_bass_det_attack = exp(-1/(srate_safe*0.420));
-  legacy_adapt_bass_det_release = exp(-1/(srate_safe*3.200));
-  legacy_adapt_bass_gain_up = exp(-1/(srate_safe*1.150));
-  legacy_adapt_bass_gain_down = exp(-1/(srate_safe*0.130));
-  legacy_adapt_bass_target_low = 0.33;
-  legacy_adapt_bass_target_high = 0.52;
-  legacy_adapt_bass_max_boost_db = 12.0*adaptive_bass_coupling;
-  legacy_adapt_bass_max_cut_db = 7.0*adaptive_bass_coupling;
 
   adapt_top_det_attack = exp(-1/(srate_safe * 0.360));
   adapt_top_det_release = exp(-1/(srate_safe * 2.800));
@@ -1433,8 +1430,6 @@ function update_derived_params() local(dpos dneg)
   adapt_top_air_max_cut_db = 1.1 * adaptive_top_coupling;
   adapt_top_air_hp_a = 1 - exp(-2*$pi*6800/srate_safe);
 
-  bass_clip_lo_a = 1 - exp(-2*$pi*300/srate_safe);
-  bass_clip_hi_a = 1 - exp(-2*$pi*650/srate_safe);
   bass_clip_split_a = 1 - exp(-2*$pi*145/srate_safe);
   bass_clip_subhp_a = 1 - exp(-2*$pi*28/srate_safe);
   bass_clip_pre_res_a = 1 - exp(-2*$pi*220/srate_safe);
@@ -1464,7 +1459,8 @@ function update_derived_params() local(dpos dneg)
     clip_stage2 = clip_ref * 0.950; clip_knee2 = 0.18;
   );
 
-p080===1 ? (cf_lp1_l.biquad_lp_set(17000,0.55);cf_lp1_r.biquad_lp_set(17000,0.55);cf_lp2_l.biquad_lp_set(21000,0.50);cf_lp2_r.biquad_lp_set(21000,0.50);)
+podcast_top_mix_step=1/max(1,floor(srate_safe*0.010+0.5));
+(p080===1 || (p080===0 && core_mode===0)) ? (cf_lp1_l.biquad_lp_set(17000,0.55);cf_lp1_r.biquad_lp_set(17000,0.55);cf_lp2_l.biquad_lp_set(21000,0.50);cf_lp2_r.biquad_lp_set(21000,0.50);)
  : p080===2 ? (cf_lp1_l.biquad_lp_set(15500,0.58);cf_lp1_r.biquad_lp_set(15500,0.58);cf_lp2_l.biquad_lp_set(15500,0.58);cf_lp2_r.biquad_lp_set(15500,0.58);)
  : (cf_lp1_l.biquad_lp_set(14500,0.50);cf_lp1_r.biquad_lp_set(14500,0.50);cf_lp2_l.biquad_lp_set(14500,0.50);cf_lp2_r.biquad_lp_set(14500,0.50););
 
@@ -1482,15 +1478,6 @@ p080===1 ? (cf_lp1_l.biquad_lp_set(17000,0.55);cf_lp1_r.biquad_lp_set(17000,0.55
   );
   pre_k = pre_tau_sec > 0 ? srate_safe * pre_tau_sec : 0;
   deemph_after = stereo_section_active ? ((p061 === 1 || p061 === 2) ? 1 : 0) : 0;
-
-  width_mid_fast_attack = exp(-1/(srate_safe * 0.0015));
-  width_mid_fast_release = exp(-1/(srate_safe * 0.050));
-  width_mid_slow_attack = exp(-1/(srate_safe * 0.030));
-  width_mid_slow_release = exp(-1/(srate_safe * 0.250));
-  width_level_attack = exp(-1/(srate_safe * 0.008));
-  width_level_release = exp(-1/(srate_safe * 0.180));
-  width_gain_reduce = exp(-1/(srate_safe * 0.0005));
-  width_gain_restore = exp(-1/(srate_safe * 0.035));
 
   bass_peak_l.biquad_peak_set(c15, c35, bass_eq_work_db);
   bass_peak_r.biquad_peak_set(c15, c35, bass_eq_work_db);
@@ -1519,32 +1506,11 @@ p080===1 ? (cf_lp1_l.biquad_lp_set(17000,0.55);cf_lp1_r.biquad_lp_set(17000,0.55
   fcs_residue_a = 1 - exp(-2*$pi*12000/srate_safe);
 
   inv_agc_drive_safe = 1.0 / max(agc_drive, 0.000001);
-  inv_level_factor_denom = 1.0 / max(ceiling * 0.35, 0.000001);
-  inv_const_db2lin_minus28 = 1.0 / max(const_db2lin_minus28, 0.000001);
-  inv_const_db2lin_minus6 = 1.0 / max(const_db2lin_minus6, 0.000001);
+
   at_edge_dull_inv_denom = 1.0 / max(adapt_top_edge_target_low - 0.060, 0.000001);
   at_edge_bright_inv_denom = 1.0 / max(0.78 - adapt_top_edge_target_high, 0.000001);
   at_air_dull_inv_denom = 1.0 / max(adapt_top_air_target_low - 0.006, 0.000001);
   at_air_bright_inv_denom = 1.0 / max(0.38 - adapt_top_air_target_high, 0.000001);
-);
-
-function hybrid_smooth01(x) local(t)
-(
-  t=clamp(x,0,1);
-  t*t*(3-2*t);
-);
-
-function hybrid_shave(x lim depth) local(ax s ks span over y)
-(
-  ax=abs(x);
-  ks=lim*db2lin(-max(depth,0.001));
-  span=max(lim-ks,0.000000000001);
-  ax<=ks ? x : (
-    s=x<0?-1:1;
-    over=ax-ks;
-    y=ks+span*(1-exp(-over/span));
-    s*min(y,lim);
-  );
 );
 
 function hybrid_hist_idx(p) local(q)
@@ -1587,12 +1553,12 @@ function hybrid_corr(now) local(best base lag si t off ai_abs bi_abs ai bi dot e
   max(0,best);
 );
 
-// Recovery21 coordinator: authored endpoints plus native interpolation, no sampled lookup.
-function core_compute_parameters(mode adapt)
-local(t foundation prep clean push lateToneWithdraw low high i lv mv hv v weight lateHandoff clipKeep upper thresholdWeight densityRamp speechPush blend mix agcStart agcEnd agcWeight x edge easedLinear entryFoundation entryDrive entryMakeup entryNet middle shaverWithdrawal entry net anchor_timing anchor_peak anchor_makeup)
+// Interpolate parameter endpoints using the native coordinator rules.
+function core_compute_recipe(mode adapt)
+local(t foundation prep clean push lateToneWithdraw low high i lv mv hv v weight lateHandoff clipKeep upper thresholdWeight densityRamp speechPush blend mix agcStart agcEnd agcWeight x edge easedLinear entryFoundation entryDrive entryMakeup entryNet middle shaverWithdrawal entry net anchor_timing anchor_peak anchor_makeup shape_ramp)
 (
  adapt=clamp(adapt,0,100);
- // Native c40 storage: net early Stream headroom deficit (Stream only).
+ // Nominal Final shaver calibration.
  c40=0;
  mode===1 ? (
   foundation=smoothstep01(clamp(adapt/70,0,1));
@@ -1629,7 +1595,7 @@ core_values[45]=core_stream_mature[45]+(core_stream_high[45]-core_stream_mature[
   ) : core_values[8]=20+15*smoothstep01(clamp(adapt/50,0,1))+15*smoothstep01(clamp((adapt-70)/18,0,1));
   core_values[10]=-17+3*foundation+4*push;
   core_values[11]=14+4*foundation;core_values[12]=14+4*foundation+6*push;
-  core_values[5]=1;core_values[6]=14;core_values[7]=1;
+  core_values[5]=1;core_values[6]=30;core_values[7]=1;
   core_values[53]=adapt<=50 ? 100+50*smoothstep01(clamp(adapt/50,0,1)) : 150;
   core_values[66]=-0.4*(1-smoothstep01(clamp((adapt-50)/20,0,1)));
   core_values[35]=100*smoothstep01(clamp(adapt/100,0,1));
@@ -1643,7 +1609,7 @@ core_values[45]=core_stream_mature[45]+(core_stream_high[45]-core_stream_mature[
    thresholdWeight=0.4*smoothstep01(x)+0.6*easedLinear;
    core_values[80]=6*thresholdWeight;
    entryFoundation=smoothstep01(46/70);
-   // Mirror native peak-protection trajectory and transfer of nominal gain.
+   // Transfer protection drive into output makeup as thresholds fall.
    i=47;loop(3,
     entry=core_stream_low[i]+(core_stream_mature[i]-core_stream_low[i])*entryFoundation;
     core_values[i]=entry+(core_stream_high[i]-entry)*thresholdWeight;i+=1;
@@ -1677,14 +1643,9 @@ core_values[45]=core_stream_mature[45]+(core_stream_high[45]-core_stream_mature[
   );
   // Bound nonlinear participation while the low/middle gain rises.
   adapt<84 ? core_values[67]*=1-0.25*smoothstep01(clamp(adapt/15,0,1))*(1-smoothstep01(clamp((adapt-46)/38,0,1)));
-  // Classic-only transition trim; preserve the LR4/midrange anchor.
-  adapt<45.58981979630933 ? core_values[52]-=0.35*smoothstep01(clamp((adapt-24)/(45.58981979630933-24),0,1));
-  // Native c40: recover only the net early headroom deficit, computed from
-  // the released schedule before the approved anchor approaches.
+  // Calculate shaver headroom before Density makeup adjustments.
   c40=clamp(-(core_values[52]+0.75*max(core_values[47],0)),0,4.5);
-  // Staged Stream timing and peak-control weights; serial feed and Final
-  // shaver controls establish first, while low-band timing, lookahead
-  // and upstream makeup converge at 80%.
+  // Establish peak control before timing and makeup converge at 80%.
   anchor_timing=adapt<=46 ? 0 : adapt>=80 ? 1 : smoothstep01((adapt-46)/34);
   anchor_peak=adapt<=46 ? 0 : adapt>=65 ? 1 : smoothstep01((adapt-46)/19);
   core_values[83]=anchor_timing;core_values[84]=anchor_peak;
@@ -1704,7 +1665,18 @@ core_values[45]=core_stream_mature[45]+(core_stream_high[45]-core_stream_mature[
    core_values[52]+=(anchor_makeup-core_values[52])*anchor_timing;
    adapt>80 ? core_values[2]=1;
   );
-  core_values[3]=0;core_values[14]=2;
+  // Smooth nominal output through the two Stream handoffs.
+  core_values[52]+=0.30*smoothstep01((adapt-29)/16)*(1-smoothstep01((adapt-45)/7))+0.55*smoothstep01((adapt-69)/11)*(1-smoothstep01((adapt-80)/5));
+  // Stream PurestDrive intensity and gradual Density introduction.
+  core_values[20]=0.25*(35+65*smoothstep01(adapt/50));
+  adapt<46 ? (
+   weight=smoothstep01(adapt/46);
+   core_values[38]*=weight;core_values[41]*=weight;core_values[42]*=weight;
+   core_values[43]*=weight;core_values[51]*=weight;core_values[34]*=weight;
+   core_values[52]=0.5+weight-0.75*max(core_values[47],0)
+     +0.30*smoothstep01((adapt-29)/16)*(1-smoothstep01((adapt-45)/7));
+  );
+  core_values[3]=0;core_values[14]=0;
  ) : mode===0 ? (
   low=adapt<=50 ? core_podcast_low : core_podcast_middle;
   high=adapt<=50 ? core_podcast_middle : core_podcast_high;
@@ -1716,7 +1688,7 @@ core_values[45]=core_stream_mature[45]+(core_stream_high[45]-core_stream_mature[
   core_values[77]=adapt<90 ? 0 : 1;
   adapt>50 ? (
    core_values[45]=floor(100+50*smoothstep01(clamp((adapt-50)/20,0,1))+0.5);
-   core_values[52]=core_podcast_middle[52]+(core_podcast_high[52]-core_podcast_middle[52])*smoothstep01(clamp((adapt-70)/30,0,1));
+   core_values[52]=core_podcast_middle[52]+(core_podcast_high[52]-core_podcast_middle[52])*smoothstep01(clamp((adapt-60)/40,0,1));
   );
   speechPush=smoothstep01(clamp(adapt/100,0,1));
   core_values[14]=2;core_values[44]=4;core_values[8]=25+40*speechPush;
@@ -1730,11 +1702,35 @@ core_values[45]=core_stream_mature[45]+(core_stream_high[45]-core_stream_mature[
    lv=low[i];hv=high[i];
    core_values[i]=(adapt<=90 && core_flags[i]) ? (t<0.72 ? lv : hv) : lv+(hv-lv)*t;i+=1;
   );
-  core_values[32]=8*smoothstep01(clamp((adapt-50)/50,0,1));
+  core_values[32]=0;
+  shape_ramp=smoothstep01(clamp(adapt/90,0,1));
+  core_values[49]*=shape_ramp;
   core_values[34]=0;core_values[36]=0;core_values[51]=0;core_values[66]=0;
-  blend=core_values[38]*0.01;mix=blend*(0.85+0.15*blend);
-  core_values[52]=-20*log10(1-mix+mix*pow(10,-1.5/20));
+  // Smooth: snubber-led peak control, no independent limiter fork or makeup.
+  core_values[38]=0;core_values[39]=0;core_values[40]=0;core_values[52]=0;
  );
+ core_values[85]=mode===1 ? 3*smoothstep01((adapt-5)/20)-1.5*smoothstep01((adapt-50)/10)+1.5*smoothstep01((adapt-60)/10)+1.5*smoothstep01((adapt-90)/10) : 0;
+ core_values[86]=mode===1 ? smoothstep01((adapt-25)/25) : 0;
+ core_values[87]=mode===1 ? smoothstep01((adapt-30)/50) : 0;
+ );
+
+function core_compute_parameters(mode adapt)
+local(delay densityAdapt originalValues i)
+(
+ mode===1 && adapt>0 && adapt<80 ? (
+  delay=sin($pi*adapt/80);delay*=delay;
+  densityAdapt=adapt-20*delay;
+  originalValues=core_values;core_values=core_density_values;
+  core_compute_recipe(mode,densityAdapt);
+  core_values=originalValues;
+  core_compute_recipe(mode,adapt);
+  // Delay Density values together, retaining the nominal Final calibration.
+  i=34;loop(10,core_values[i]=core_density_values[i];i+=1;);
+  i=47;loop(6,core_values[i]=core_density_values[i];i+=1;);
+  i=44;loop(3,core_values[i]=core_density_values[i];i+=1;);
+  i=80;loop(6,core_values[i]=core_density_values[i];i+=1;);
+  core_values[66]+=0.4*delay;
+ ) : core_compute_recipe(mode,adapt);
  core_values[61]=core_values[61]%4+4;
  p001=core_values[0];
 p002=clamp(core_values[1],-18,18);
@@ -1821,16 +1817,16 @@ c38=core_values[81];
 c39=core_values[82];
 c41=core_values[83];
 c42=core_values[84];
+c43=core_values[85];
+c44=core_values[86];
+c45=core_values[87];
  p001=mode===1 ? 1 : mode===0 ? 0 : 3;
 );
 
-
 se_last_type=se_last_rate=se_last_highpass=se_last_lowpass=-1;
 
-cf_lbuf=4100000;cf_rbuf=4102048;cf_rlbuf=4104096;cf_rrbuf=4106144;
-cf_dbuf=4108192;cf_gbuf=4110240;cf_peaks=4112288;cf_times=4114336;cf_delay=-1;
-
 cp_coeff=4000000;cp_xl=4000012;cp_yl=4000024;cp_xr=4000036;cp_yr=4000048;cp_freq=4000060;cp_extra_l=4000072;cp_extra_r=4000075;core_phase_last=-1;
+cp_coeff_valid=0;cp_coeff_rate=-1;cp_coeff_c17=-1;
 cp_freq[0]=55;
 cp_freq[1]=85;
 cp_freq[2]=130;
@@ -1846,6 +1842,8 @@ cp_freq[11]=6500;
 
 rate_supported = srate >= 8000 && srate <= 768000;
 srate_safe = rate_supported ? srate : 48000;
+stream_gate_l.biquad_bp_set(1000,0.35);
+stream_gate_r.biquad_bp_set(1000,0.35);
  tonal.up_prepare(7200000,1);final_planner.up_prepare(7300000,0);
 ext_tail_size = -2;
 
@@ -1888,11 +1886,8 @@ gui_theme_warning = 0xFACC15;
 gui_theme_safe = 0x22C55E;
 gui_theme_danger = 0xEF4444;
 
-
 c03 = 0;
 c25 = 1.5;
-preset_default_snubber_lookahead_ms = c03;
-preset_default_final_lookahead_ms = c25;
 
 c22 = 2;
 
@@ -1901,6 +1896,8 @@ c22 = 2;
 // this dedicated crossover arena remains below the Hybrid arena at 100000.
 coh_lr_freqs = 59800;
 coh_lr_freqs[0] = 150; coh_lr_freqs[1] = 420; coh_lr_freqs[2] = 700; coh_lr_freqs[3] = 1600; coh_lr_freqs[4] = 3700;
+// Pointer-based biquad used only by the coherent LR4/LR8 density splitters.
+// Layout: [a0,a1,a2,b1,b2,x1,x2,y1,y2].
 coh_lr4_l = 60000;
 coh_lr4_r = 60270;
 coh_lr8_l = 60540;
@@ -1909,15 +1906,7 @@ coh_lr_tmp_l = 61620;
 coh_lr_tmp_r = 61626;
 
 fm_preemph_mode_last = p061;
-stereo_width_pct_last = p054;
 stereo_section_mode_last = stereo_section_mode;
-
-fcs_buf_len = 2048;
-fcs_buf_l = 1000000;
-fcs_buf_r = 1002048;
-fcs_buf_ol = 1004096;
-fcs_buf_or = 1006144;
-fcs_wrpos = 0;
 
 snub_buf_len = 2048;
 snub_wrpos = 0;
@@ -1936,8 +1925,6 @@ master_wrpos = 0;
 master_startup_armed = 1;
 master_startup_age = 0;
 
-// Pointer-based biquad used only by the coherent LR4/LR8 density splitters.
-// Layout: [a0,a1,a2,b1,b2,x1,x2,y1,y2].
 shape_servo_gain1 = shape_servo_gain2 = shape_servo_gain3 = 1;
 shape_servo_gain4 = shape_servo_gain5 = shape_servo_gain6 = 1;
   stream_air_mid_accum=stream_air_raw_accum=stream_air_driven_accum=stream_bass_accum=0;
@@ -1965,7 +1952,6 @@ shape_rec_attack_blk = 1 - pow(1 - shape_rec_attack, shape_rec_block_size);
 shape_rec_release_blk = 1 - pow(1 - shape_rec_release, shape_rec_block_size);
 shape_servo_lvl_a = 1 - exp(-1/(srate_safe * 2.400));
 shape_servo_gain_a = 1 - exp(-1/(srate_safe * 0.900));
-
 
 // Numbered Core endpoint data, generated from the native reference.
 // Authored native endpoints; generated by engineering/update-coordinator.py.
@@ -2743,7 +2729,7 @@ core_smooth_high[81]=0;
 core_smooth_high[82]=1;
 core_smooth_high[83]=0;
 core_smooth_high[84]=0;
-core_flags=7001152;core_values=7001280;core_clean=7001408;core_push=7001536;
+core_flags=7001152;core_values=7001280;core_clean=7001408;core_push=7001536;core_density_values=7001664;
 core_flags[0]=1;core_clean[0]=0;core_push[0]=0;
 core_flags[1]=0;core_clean[1]=0;core_push[1]=0;
 core_flags[2]=1;core_clean[2]=0;core_push[2]=0;
@@ -2831,6 +2817,9 @@ core_flags[83]=0;core_flags[84]=0;
 
 core_last_mode = -1;
 core_initial_apply = 1;
+core_recipe_valid = 0;
+core_recipe_mode = -1;
+core_recipe_adapt = -1;
 cp_previous_values=3000000;cp_previous_valid=0;
 gui_last_mouse_down = 0;
 
@@ -2854,13 +2843,11 @@ hybrid_energy_count=0;
 hybrid_window_spl=-1;
 hybrid_classifier_spl=-1;
 hybrid_limiter_spl=-1;
-hybrid_total_spl=0;
+
 hybrid_ref_sum=0;
 hybrid_delta_sum=0;
 hybrid_burden_accept=1;
-hybrid_gain=1;
-hybrid_limiter_active_count=0;
-hybrid_limiter_window_tracked=0;
+
 hybrid_candidate_prev=0;
 hybrid_event_start_abs=-1;
 hybrid_event_start_ring=0;
@@ -2878,13 +2865,36 @@ delivery_buf_l=delivery_base;
 delivery_buf_r=delivery_buf_l+delivery_buf_len;
 delivery_required=delivery_buf_r+delivery_buf_len;
 delivery_hist_l=delivery_required+delivery_buf_len;
-delivery_hist_r=delivery_hist_l+delivery_detector_taps;
-delivery_coeff=delivery_hist_r+delivery_detector_taps;
+delivery_hist_r=delivery_hist_l+2*delivery_detector_taps;
+delivery_coeff=delivery_hist_r+2*delivery_detector_taps;
 delivery_sust_hist_len=18;
 delivery_sust_hist=delivery_coeff+delivery_detector_taps*delivery_detector_phases+256;
 delivery_shape=delivery_sust_hist+delivery_sust_hist_len+256;
+delivery_block_size=16;
+delivery_block_shift=4; // block_size must stay 1<<delivery_block_shift
+delivery_block_mask=delivery_block_size-1;
+delivery_block_count=delivery_buf_len/delivery_block_size;
+delivery_active_blocks=delivery_shape+delivery_buf_len+256;
+delivery_hist_head=0;
+
+// Track non-unity gain requests in each block; an empty block cannot
+// change the shaped minimum. Preserve the exact original leaf arithmetic.
+function delivery_set_required(index value) local(block old change)
+(
+  old=delivery_required[index];
+  old!==value ? (
+    block=index>>delivery_block_shift;
+    change=(value<1)-(old<1);
+    delivery_active_blocks[block]+=change;
+    delivery_active_total+=change;
+    delivery_required[index]=value;
+  );
+);
 delivery_wrpos=0;
 delivery_gain=1;
+delivery_shape_valid=0;
+delivery_shape_anticipation=-1;
+delivery_mono_countdown=0;
 delivery_sust_wrpos=0;
 delivery_sust_l=0; delivery_sust_r=0; delivery_sust_peak=0;
 delivery_sust_target=1; delivery_sust_smoothed=1;
@@ -2899,14 +2909,14 @@ loop(delivery_detector_phases,
     delivery_sinc=abs(delivery_n)<0.000000000001 ? 1 : sin($pi*delivery_n)/($pi*delivery_n);
     delivery_win=0.42-0.5*cos(2*$pi*delivery_t/(delivery_detector_taps-1))+0.08*cos(4*$pi*delivery_t/(delivery_detector_taps-1));
     delivery_c=delivery_sinc*delivery_win;
-    delivery_coeff[delivery_t*delivery_detector_phases+delivery_p]=delivery_c;
+    delivery_coeff[delivery_p*delivery_detector_taps+delivery_t]=delivery_c;
     delivery_coeff_sum+=delivery_c;
     delivery_t+=1;
   );
   abs(delivery_coeff_sum)>0.000000000001 ? (
     delivery_t=0;
     loop(delivery_detector_taps,
-      delivery_coeff[delivery_t*delivery_detector_phases+delivery_p]/=delivery_coeff_sum;
+      delivery_coeff[delivery_p*delivery_detector_taps+delivery_t]/=delivery_coeff_sum;
       delivery_t+=1;
     );
   );
@@ -2914,7 +2924,7 @@ loop(delivery_detector_phases,
 );
 
 cp_phase_l1=0;cp_p=0;loop(delivery_detector_phases,
- cp_l1=0;cp_t=0;loop(delivery_detector_taps,cp_l1+=abs(delivery_coeff[cp_t*delivery_detector_phases+cp_p]);cp_t+=1;);
+ cp_l1=0;cp_t=0;loop(delivery_detector_taps,cp_l1+=abs(delivery_coeff[cp_p*delivery_detector_taps+cp_t]);cp_t+=1;);
  cp_phase_l1=max(cp_phase_l1,cp_l1);cp_p+=1;
 );
 
@@ -2932,11 +2942,19 @@ core_last_mode < 0 ? core_last_mode = core_mode : core_mode_changed ? (
   core_last_mode = core_mode;
 );
 
-core_compute_parameters(core_mode, auto_adapt_pct);
-cp_derived_changed=!cp_previous_valid;
-cp_parameter_index=0;loop(85,
- cp_parameter_index!==1 && core_values[cp_parameter_index]!==cp_previous_values[cp_parameter_index] ? cp_derived_changed=1;
- cp_previous_values[cp_parameter_index]=core_values[cp_parameter_index];cp_parameter_index+=1;
+// The recipe depends only on mode and Adapt. Reuse it when those are
+// unchanged (for example when only Input Drive is automated) so that drive
+// updates neither rebuild nor re-compare the 88 coordinator values.
+core_recipe_valid && core_recipe_mode===core_mode && core_recipe_adapt===auto_adapt_pct ? (
+ cp_derived_changed=0;
+) : (
+ core_compute_parameters(core_mode, auto_adapt_pct);
+ core_recipe_valid=1;core_recipe_mode=core_mode;core_recipe_adapt=auto_adapt_pct;
+ cp_derived_changed=!cp_previous_valid;
+ cp_parameter_index=0;loop(88,
+  cp_parameter_index!==1 && core_values[cp_parameter_index]!==cp_previous_values[cp_parameter_index] ? cp_derived_changed=1;
+  cp_previous_values[cp_parameter_index]=core_values[cp_parameter_index];cp_parameter_index+=1;
+ );
 );
 cp_previous_valid=1;
 
@@ -2944,40 +2962,42 @@ p002 = input_drive_db;
 input_section_mode = agc_section_mode = bass_section_mode = xt2_section_mode = stereo_section_mode = final_section_mode = 0;
 output_trim_db = smooth_drive_rounder_pct = 0;
 stream_foundation_mix = 1;
-stream_hpf_mix = p006 ? 1 : 0;
 stream_agc_lift_target_db = final_backoff_mix = final_style_blend = 0;
-// Native c40: net early Stream headroom deficit, not ordinary protection gain.
+// Native c40: established early Stream Final shaver calibration.
 early_shaver_deficit = c40;
 early_shaver_crest_weight = smoothstep01(clamp(early_shaver_deficit/0.5,0,1));
 hybrid_sat_ceiling = c11*0.01*(1-0.75*smoothstep01(clamp(early_shaver_deficit/1.5,0,1)));
 hybrid_classifier_ms = min(c07, p003===0 ? 0 : p003===1 ? 1.5 : 4);
 
-preset_default_snubber_lookahead_ms = c03;
-preset_default_final_lookahead_ms = c25;
 p044 = clamp(p044, 0, 100);
 p041 = clamp(p041, 0, 10);
 p054 = clamp(p054, 0, 150);
 
-
 cp_derived_changed || core_initial_apply || core_state_reset ? (
- update_derived_params();cf_configure(effective_final_lookahead);se_prepare();
+ update_derived_params();se_prepare();
 ) : input_gain=db2lin(p002);
 
 hybrid_new_window=max(1,min(floor(srate_safe*c28*0.001+0.5),hybrid_energy_len-2));
 hybrid_new_classifier=floor(srate_safe*hybrid_classifier_ms*0.001+0.5);
 hybrid_new_limiter=floor(srate_safe*c21*0.001+0.5);
-hybrid_new_total=hybrid_new_classifier+hybrid_new_limiter;
-hybrid_new_window!==hybrid_window_spl || hybrid_new_classifier!==hybrid_classifier_spl || hybrid_new_limiter!==hybrid_limiter_spl ? (
+hybrid_new_window!==hybrid_window_spl ? (
+  // Keep the full allocated history; rebuild the active sum only on a window edit.
   hybrid_window_spl=hybrid_new_window;
-  hybrid_classifier_spl=hybrid_new_classifier;
-  hybrid_limiter_spl=hybrid_new_limiter;
-  hybrid_total_spl=hybrid_new_total;
-  hybrid_limiter_window_tracked=0;
-
+  hybrid_ref_sum=hybrid_delta_sum=0;
+  hybrid_rebuild_count=min(hybrid_energy_count,hybrid_window_spl);
+  hybrid_rebuild_idx=hybrid_energy_write-hybrid_rebuild_count;
+  hybrid_rebuild_idx<0 ? hybrid_rebuild_idx+=hybrid_energy_len;
+  loop(hybrid_rebuild_count,
+    hybrid_ref_sum+=hybrid_refe[hybrid_rebuild_idx];
+    hybrid_delta_sum+=hybrid_deltae[hybrid_rebuild_idx];
+    hybrid_rebuild_idx+=1;
+    hybrid_rebuild_idx===hybrid_energy_len ? hybrid_rebuild_idx=0;
+  );
 );
+hybrid_classifier_spl=hybrid_new_classifier;
+hybrid_limiter_spl=hybrid_new_limiter;
 hybrid_burden_attack=exp(-1/max(1,srate_safe*0.00025));
 hybrid_burden_release=exp(-1/max(1,srate_safe*c28*0.001));
-hybrid_limiter_release=exp(-1/max(1,srate_safe*c16*0.001));
 hybrid_period_min=max(2,floor(srate_safe*0.00025+0.5));
 hybrid_period_max=max(hybrid_period_min+1,min(floor((hybrid_buf_len-1)/3),floor(srate_safe*0.020+0.5)));
 
@@ -2985,8 +3005,7 @@ update_mode_latency_policy();
 
 (core_initial_apply || core_state_reset) ? (
   reset_dynamic_state();
-  hybrid_limiter_active_count=0;
-  hybrid_limiter_window_tracked=0;
+
   core_initial_apply=0;
   core_state_reset=0;
 );
@@ -3055,16 +3074,7 @@ adaptive_bass_foundation_guard_active !== adaptive_bass_foundation_guard_active_
   deemph_r.x1 = 0; deemph_r.primed = 0;
 );
 
-(p054 !== stereo_width_pct_last || stereo_section_mode !== stereo_section_mode_last) ? (
-  adaptive_width.mid_fast = 0;
-  adaptive_width.mid_slow = 0;
-  adaptive_width.mid_env = 0;
-  adaptive_width.side_env = 0;
-  adaptive_width.gain = 0;
-);
-
 fm_preemph_mode_last = p061;
-stereo_width_pct_last = p054;
 stereo_section_mode_last = stereo_section_mode;
 core_applied_mode = core_mode;
 core_applied_input_drive_db = input_drive_db;
@@ -3086,9 +3096,11 @@ block_srate_safe = block_rate_supported ? srate : 48000;
 (block_rate_supported !== rate_supported || block_srate_safe !== srate_safe) ? (
   rate_supported = block_rate_supported;
   srate_safe = block_srate_safe;
+  stream_gate_l.biquad_bp_set(1000,0.35);
+  stream_gate_r.biquad_bp_set(1000,0.35);
  tonal.up_prepare(7200000,1);final_planner.up_prepare(7300000,0);
   update_derived_params();
-cf_configure(effective_final_lookahead);
+
 se_prepare();
   reset_dynamic_state();
 );
@@ -3124,7 +3136,7 @@ input_section_in_r = spl1;
   l=l_in;r=r_in;
   p006 ? (
     l=hp30_l.onepole_hp(l,hpf30_a);r=hp30_r.onepole_hp(r,hpf30_a);
-    cp_i=0;loop(c29,
+    cp_i=0;loop(core_mode===1 ? 0 : c29,
       cp_x=l;cp_extra_l[cp_i]+=hpf30_a*(cp_x-cp_extra_l[cp_i]);l=cp_x-cp_extra_l[cp_i];
       cp_x=r;cp_extra_r[cp_i]+=hpf30_a*(cp_x-cp_extra_r[cp_i]);r=cp_x-cp_extra_r[cp_i];
       cp_i+=1;
@@ -3139,11 +3151,26 @@ input_section_in_r = spl1;
 agc_section_in_l = l;
 agc_section_in_r = r;
 
+// Smooth's AGC blend is exactly zero: with agc_mix and agc_down_mix at 0
+// both effective gains are unity, and a mode change resets the detector and
+// gate state. Only the exact split arithmetic remains audible.
+core_mode===2 ? (
+ agc_l=l*agc_drive;agc_r=r*agc_drive;
+ low_l=agc_lp_l.onepole_lp(agc_l,agc_split_a);low_r=agc_lp_r.onepole_lp(agc_r,agc_split_a);
+ high_l=agc_l-low_l;high_r=agc_r-low_r;
+ l=low_l*inv_agc_drive_safe+high_l*inv_agc_drive_safe;
+ r=low_r*inv_agc_drive_safe+high_r*inv_agc_drive_safe;
+ gate_effective=0;gate_reopen_rel_mix=0;agc_gate_reopen_rel_mix=0;
+) : (
 startup_activity = max(absmax2(l, r), startup_activity * startup_activity_release);
 agc_l = l * agc_drive;
 agc_r = r * agc_drive;
 
-c26===2 ? (
+core_mode===1 ? (
+ low_l=agc_lp_l.onepole_bilinear_lp(agc_l,agc_split_a);
+ low_r=agc_lp_r.onepole_bilinear_lp(agc_r,agc_split_a);
+ high_l=agc_l-low_l;high_r=agc_r-low_r;
+) : c26===2 ? (
  low_l=coh_biquad_run(7100018,coh_biquad_run(7100000,agc_l));
  low_r=coh_biquad_run(7100027,coh_biquad_run(7100009,agc_r));
  high_l=coh_biquad_run(7100054,coh_biquad_run(7100036,agc_l));
@@ -3156,6 +3183,13 @@ c26===2 ? (
 low_det = absmax2(low_l, low_r);
 high_det = absmax2(high_l, high_r);
 full_det = absmax2(agc_l, agc_r);
+// Keep the sidechain history warm during live Adapt changes.
+core_mode===0 ? (
+  full_det=absmax2(stream_gate_l.biquad_run(agc_l),stream_gate_r.biquad_run(agc_r));
+) : core_mode===1 ? (
+  stream_gate_det=absmax2(stream_gate_l.biquad_run(agc_l),stream_gate_r.biquad_run(agc_r));
+  stream_agc_refinement_weight>0 ? full_det=stream_agc_refinement_weight>=1 ? stream_gate_det : full_det+stream_agc_refinement_weight*(stream_gate_det-full_det);
+);
 
 low_env = agc_low_env.peak_env(low_det, agc_env_attack, agc_release);
 high_env = agc_high_env.peak_env(high_det, agc_env_attack, agc_release);
@@ -3192,7 +3226,7 @@ gate_reopen_env > 0 ? (
 low_tgain = clamp(agc_target / max(low_env, 0.000001), agc_min_gain, agc_max_gain);
 high_tgain = clamp(agc_target / max(high_env, 0.000001), agc_min_gain, agc_max_gain);
 
-(core_mode!==1 || c26!==2) ? low_tgain = low_tgain * (1 - bass_coupling) + high_tgain * bass_coupling;
+core_mode===1 ? low_tgain=min(low_tgain,high_tgain) : low_tgain=low_tgain*(1-bass_coupling)+high_tgain*bass_coupling;
 
 gate_effective > 0 ? (
   gated_low_tgain = min(low_tgain, agc_lgain);
@@ -3208,6 +3242,10 @@ pd_agc = pd_release * 0.15;
 agc_low_rel = agc_release * (1 - pd_agc * agc_low_depth) + agc_release_slow * (pd_agc * agc_low_depth);
 agc_high_rel = agc_release * (1 - pd_agc * agc_high_depth) + agc_release_slow * (pd_agc * agc_high_depth);
 
+stream_agc_refinement_weight > 0 ? (
+  agc_low_rel = stream_refine_recovery(agc_lgain, low_tgain, agc_low_rel);
+  agc_high_rel = stream_refine_recovery(agc_hgain, high_tgain, agc_high_rel);
+);
 agc_low_rel = agc_low_rel * (1 - gate_effective) + gate_agc_freeze_release * gate_effective;
 agc_high_rel = agc_high_rel * (1 - gate_effective) + gate_agc_freeze_release * gate_effective;
 
@@ -3222,6 +3260,7 @@ high_tgain < agc_hgain ? agc_hgain = high_tgain + agc_gain_attack * (agc_hgain -
 gate_agc_drift_amt = (1 - gate_agc_drift_coeff) * gate_effective;
 agc_lgain += gate_agc_drift_amt * (gate_agc_drift_target - agc_lgain);
 agc_hgain += gate_agc_drift_amt * (gate_agc_drift_target - agc_hgain);
+core_mode===1 ? agc_lgain=min(agc_lgain,agc_hgain);
 
 agc_low_raw_l = low_l * inv_agc_drive_safe;
 agc_low_raw_r = low_r * inv_agc_drive_safe;
@@ -3237,19 +3276,15 @@ agc_high_eff_gain = 1 + (agc_high_proc_gain - 1) * agc_high_authority;
 
 agc_out_l = agc_low_raw_l * agc_low_eff_gain + agc_high_raw_l * agc_high_eff_gain;
 agc_out_r = agc_low_raw_r * agc_low_eff_gain + agc_high_raw_r * agc_high_eff_gain;
-core_mode===1 && c26===2 ? (
- cp_audio_low_l=agc_lp_l.onepole_lp(l,agc_split_a);cp_audio_low_r=agc_lp_r.onepole_lp(r,agc_split_a);
- c22===2 ? (
-  agc_out_l=l*agc_high_eff_gain+cp_audio_low_l*(agc_low_eff_gain-agc_high_eff_gain);
-  agc_out_r=r*agc_high_eff_gain+cp_audio_low_r*(agc_low_eff_gain-agc_high_eff_gain);
- );
-);
 
 l = agc_out_l;
 r = agc_out_r;
+);
 
-
-  post_agc_smooth_drive_amt > 0.0000001 ? (
+  core_mode===1 ? (
+    l = post_agc_round_l.purest_drive(l, post_agc_smooth_drive_amt) * post_agc_smooth_recovery_gain;
+    r = post_agc_round_r.purest_drive(r, post_agc_smooth_drive_amt) * post_agc_smooth_recovery_gain;
+  ) : post_agc_smooth_drive_amt > 0.0000001 ? (
     l = post_agc_round_l.smooth_drive_rounder(l, post_agc_smooth_drive_amt) * post_agc_smooth_recovery_gain;
     r = post_agc_round_r.smooth_drive_rounder(r, post_agc_smooth_drive_amt) * post_agc_smooth_recovery_gain;
   );
@@ -3315,29 +3350,6 @@ bass_boosted_r = bass_peak_r.biquad_run(r);
 
 legacy_bass_l = bass_boosted_l;
 legacy_bass_r = bass_boosted_r;
-stream_foundation_mix < 0.9999999 && adaptive_bass_coupling > 0 ? (
-  legacy_ab_low_l = legacy_adapt_bass_lp_l.onepole_lp2(bass_boosted_l, legacy_adapt_bass_split_a);
-  legacy_ab_low_r = legacy_adapt_bass_lp_r.onepole_lp2(bass_boosted_r, legacy_adapt_bass_split_a);
-  legacy_ab_high_l = bass_boosted_l - legacy_ab_low_l;
-  legacy_ab_high_r = bass_boosted_r - legacy_ab_low_r;
-  legacy_ab_bass_det = absmax2(legacy_ab_low_l, legacy_ab_low_r);
-  legacy_ab_prog_det = max(absmax2(bass_boosted_l, bass_boosted_r), absmax2(legacy_ab_high_l, legacy_ab_high_r)*1.20);
-  legacy_ab_bass_level = legacy_adapt_bass_env.peak_env(legacy_ab_bass_det, legacy_adapt_bass_det_attack, legacy_adapt_bass_det_release);
-  legacy_ab_prog_level = legacy_adapt_prog_env.peak_env(legacy_ab_prog_det, legacy_adapt_bass_det_attack, legacy_adapt_bass_det_release);
-  legacy_ab_ratio = legacy_ab_bass_level/max(legacy_ab_prog_level,0.000001);
-  legacy_ab_thin = clamp((legacy_adapt_bass_target_low-legacy_ab_ratio)/max(legacy_adapt_bass_target_low-0.105,0.000001),0,1);
-  legacy_ab_heavy = clamp((legacy_ab_ratio-legacy_adapt_bass_target_high)/max(0.82-legacy_adapt_bass_target_high,0.000001),0,1);
-  legacy_ab_gain_target_db = legacy_adapt_bass_max_boost_db*legacy_ab_thin-legacy_adapt_bass_max_cut_db*legacy_ab_heavy;
-  legacy_ab_gain_target = db2lin(legacy_ab_gain_target_db);
-  legacy_adapt_bass_gain <= 0 ? legacy_adapt_bass_gain = 1;
-  legacy_ab_gain_target < legacy_adapt_bass_gain ? (
-    legacy_adapt_bass_gain = legacy_ab_gain_target + legacy_adapt_bass_gain_down*(legacy_adapt_bass_gain-legacy_ab_gain_target);
-  ) : (
-    legacy_adapt_bass_gain = legacy_ab_gain_target + legacy_adapt_bass_gain_up*(legacy_adapt_bass_gain-legacy_ab_gain_target);
-  );
-  legacy_bass_l = legacy_ab_high_l + legacy_ab_low_l*legacy_adapt_bass_gain;
-  legacy_bass_r = legacy_ab_high_r + legacy_ab_low_r*legacy_adapt_bass_gain;
-);
 
 foundation_bass_l = bass_boosted_l;
 foundation_bass_r = bass_boosted_r;
@@ -3596,7 +3608,6 @@ adaptive_bass_foundation_guard_active ? (
     abm_deep_target_db += adapt_bass_feedback_servo_db;
     ) : (adapt_bass_feedback_ratio_db=-120;adapt_bass_feedback_servo_db=adapt_bass_feedback_burden=0;);
 
-
     abm_withdraw_pos = smoothstep01(clamp(abm_global_cut_target_db / 3.5, 0, 1));
     abm_voice_target = 1 - clamp(adapt_bass_withdraw_authority * abm_withdraw_pos, 0, 1);
     adapt_bass_model_deep_target_cached = db2lin(abm_deep_target_db);
@@ -3661,6 +3672,7 @@ adaptive_bass_foundation_guard_active ? (
 
 );
 
+// Keep the authored blend arithmetic: direct assignment can round differently.
 l = legacy_bass_l + (foundation_bass_l-legacy_bass_l)*stream_foundation_mix;
 r = legacy_bass_r + (foundation_bass_r-legacy_bass_r)*stream_foundation_mix;
 
@@ -3682,6 +3694,14 @@ bass_clip > 0 ? (
   r = bc_high_r + bc_sub_r + bc_clip_r * bass_clip_makeup;
 );
 
+// Stream removes restored subsonic energy before Density.
+p006 && core_mode===1 ? (
+  cp_i=0;loop(c29,
+    cp_x=l;cp_extra_l[cp_i]+=hpf30_a*(cp_x-cp_extra_l[cp_i]);l=cp_x-cp_extra_l[cp_i];
+    cp_x=r;cp_extra_r[cp_i]+=hpf30_a*(cp_x-cp_extra_r[cp_i]);r=cp_x-cp_extra_r[cp_i];
+    cp_i+=1;
+  );
+);
 
 l *= density_audio_gain;
 r *= density_audio_gain;
@@ -3801,24 +3821,23 @@ adaptive_top_coupling > 0 ? (
 
   at_edge_env = adapt_top_edge_env.peak_env(at_edge_det, adapt_top_det_attack, adapt_top_det_release);
   at_prog_env = adapt_top_prog_env.peak_env(at_prog_det, adapt_top_det_attack, adapt_top_det_release);
-  at_edge_ratio = at_edge_env / max(at_prog_env, 0.000001);
-
   at_air_env = adapt_top_air_env.peak_env(at_air_det, adapt_top_det_attack, adapt_top_det_release);
-  at_air_ratio = at_air_env / max(at_prog_env, 0.000001);
-
-  at_edge_dull = clamp((adapt_top_edge_target_low - at_edge_ratio) * at_edge_dull_inv_denom, 0, 1);
-  at_edge_bright = clamp((at_edge_ratio - adapt_top_edge_target_high) * at_edge_bright_inv_denom, 0, 1);
-  at_presence_gain_target_db = adapt_top_presence_max_boost_db * at_edge_dull - adapt_top_presence_max_cut_db * at_edge_bright;
-
-  at_air_dull = clamp((adapt_top_air_target_low - at_air_ratio) * at_air_dull_inv_denom, 0, 1);
-  at_air_bright = clamp((at_air_ratio - adapt_top_air_target_high) * at_air_bright_inv_denom, 0, 1);
-  at_air_gain_target_db = adapt_top_air_max_boost_db * at_air_dull - adapt_top_air_max_cut_db * at_air_bright;
-
-  at_edge_guard = clamp((at_edge_ratio - 0.46) * 2.9411764705882353, 0, 1);
-  at_air_positive_db = max(at_air_gain_target_db, 0);
-  at_air_gain_target_db -= at_air_positive_db * (0.55 * at_edge_guard);
-
   adaptive_cpu_tick ? (
+    at_edge_ratio = at_edge_env / max(at_prog_env, 0.000001);
+    at_air_ratio = at_air_env / max(at_prog_env, 0.000001);
+
+    at_edge_dull = clamp((adapt_top_edge_target_low - at_edge_ratio) * at_edge_dull_inv_denom, 0, 1);
+    at_edge_bright = clamp((at_edge_ratio - adapt_top_edge_target_high) * at_edge_bright_inv_denom, 0, 1);
+    at_presence_gain_target_db = adapt_top_presence_max_boost_db * at_edge_dull - adapt_top_presence_max_cut_db * at_edge_bright;
+
+    at_air_dull = clamp((adapt_top_air_target_low - at_air_ratio) * at_air_dull_inv_denom, 0, 1);
+    at_air_bright = clamp((at_air_ratio - adapt_top_air_target_high) * at_air_bright_inv_denom, 0, 1);
+    at_air_gain_target_db = adapt_top_air_max_boost_db * at_air_dull - adapt_top_air_max_cut_db * at_air_bright;
+
+    at_edge_guard = clamp((at_edge_ratio - 0.46) * 2.9411764705882353, 0, 1);
+    at_air_positive_db = max(at_air_gain_target_db, 0);
+    at_air_gain_target_db -= at_air_positive_db * (0.55 * at_edge_guard);
+
     cp_presence_target=db2lin(at_presence_gain_target_db);
     cp_air_target=db2lin(at_air_gain_target_db);
   );
@@ -3860,11 +3879,15 @@ mb_src4_l = b4_l; mb_src4_r = b4_r;
 mb_src5_l = b5_l; mb_src5_r = b5_r;
 mb_src6_l = b6_l; mb_src6_r = b6_r;
 
-shape_recovery_amt = mb_shape;
-sc_pre_b1 = absmax2(mb_src1_l, mb_src1_r) + 0.0000001;
-sc_pre_b2 = absmax2(mb_src2_l, mb_src2_r) + 0.0000001;
-sc_pre_b3 = absmax2(mb_src3_l, mb_src3_r) + 0.0000001;
-sc_recovery_permission = shape_recovery_amt;
+// Podcast Shape is zero for every public Adapt setting; mode changes reset recovery.
+shape_recovery_active = !(core_mode === 0 && mb_shape == 0);
+shape_recovery_active ? (
+    shape_recovery_amt = mb_shape;
+    sc_pre_b1 = absmax2(mb_src1_l, mb_src1_r) + 0.0000001;
+    sc_pre_b2 = absmax2(mb_src2_l, mb_src2_r) + 0.0000001;
+    sc_pre_b3 = absmax2(mb_src3_l, mb_src3_r) + 0.0000001;
+    sc_recovery_permission = shape_recovery_amt;
+);
 
 b1_det = absmax2(mb_src1_l, mb_src1_r) * density_detector_gain * b1_det_db2lin;
 b2_det = absmax2(mb_src2_l, mb_src2_r) * density_detector_gain * b2_det_db2lin;
@@ -3879,6 +3902,11 @@ low_band_release_slow_gated = low_band_release_slow_gated * (1 - gate_reopen_rel
 band_release_gated = band_release_gated * (1 - gate_reopen_rel_mix) + gate_reopen_release * gate_reopen_rel_mix;
 band_release_slow_gated = band_release_slow_gated * (1 - gate_reopen_rel_mix) + gate_reopen_release * gate_reopen_rel_mix;
 
+// Smooth uses a flat Density transfer: every band gain is exactly unity.
+core_mode===2 ? (
+ comp_g1=comp_g2=comp_g3=comp_g4=comp_g5=comp_g6=1;
+ independent_stream=0;
+) : (
 comp_g1_raw = lim1.band_limit_gain_pd(b1_det, b1_thresh, band_attack, low_band_release_gated, low_band_release_slow_gated, pd_release);
 comp_g2_raw = lim2.band_limit_gain_pd(b2_det, b2_thresh, band_attack, low_band_release_gated, low_band_release_slow_gated, pd_release);
 
@@ -3900,11 +3928,14 @@ comp_g6 = 1 - xt2_mix * (1 - comp_g6_raw);
 
 independent_stream=core_mode===1 && c22>=3;
 comp_link=independent_stream ? 0 : low_coherence*(1-podcast_contour);
-comp_low_shared_gain = sqrt(max(comp_g1 * comp_g2, 0.000001));
-comp_g1 = comp_g1 * (1 - comp_link) + comp_low_shared_gain * comp_link;
-comp_g2 = comp_g2 * (1 - comp_link) + comp_low_shared_gain * comp_link;
+comp_link!=0 ? (
+  comp_low_shared_gain = sqrt(max(comp_g1 * comp_g2, 0.000001));
+  comp_g1 = comp_g1 * (1 - comp_link) + comp_low_shared_gain * comp_link;
+  comp_g2 = comp_g2 * (1 - comp_link) + comp_low_shared_gain * comp_link;
+);
 
 !independent_stream ? comp_g6 = min(comp_g5, comp_g6);
+);
 comp_b1_l = mb_src1_l; comp_b1_r = mb_src1_r;
 comp_b2_l = mb_src2_l; comp_b2_r = mb_src2_r;
 comp_b3_l = mb_src3_l; comp_b3_r = mb_src3_r;
@@ -3912,21 +3943,15 @@ comp_b4_l = mb_src4_l; comp_b4_r = mb_src4_r;
 comp_b5_l = mb_src5_l; comp_b5_r = mb_src5_r;
 comp_b6_l = mb_src6_l; comp_b6_r = mb_src6_r;
 
-mb_clip_mix_work = clamp(mb_clip_mix, 0, 1);
 mb_clip_mix_work > 0 ? (
-  dc3_amt = dc_cancel * 0.35;
-  dc4_amt = dc_cancel * 0.55;
-  dc5_amt = dc_cancel * 0.78;
-  dc6_amt = dc_cancel * 0.92;
-
-  comp_b3_l = mb_clip3_l.mb_soft_clip_dc(comp_b3_l, mb_work_ref * 0.56, mb_clip_mix_work * 0.55, 0.42, dc3_amt, dist_cancel_a);
-  comp_b3_r = mb_clip3_r.mb_soft_clip_dc(comp_b3_r, mb_work_ref * 0.56, mb_clip_mix_work * 0.55, 0.42, dc3_amt, dist_cancel_a);
-  comp_b4_l = mb_clip4_l.mb_soft_clip_dc(comp_b4_l, mb_work_ref * 0.48, mb_clip_mix_work * 0.75, 0.36, dc4_amt, dist_cancel_a);
-  comp_b4_r = mb_clip4_r.mb_soft_clip_dc(comp_b4_r, mb_work_ref * 0.48, mb_clip_mix_work * 0.75, 0.36, dc4_amt, dist_cancel_a);
-  comp_b5_l = mb_clip5_l.mb_soft_clip_dc(comp_b5_l, mb_work_ref * 0.40, mb_clip_mix_work, 0.30, dc5_amt, dist_cancel_a);
-  comp_b5_r = mb_clip5_r.mb_soft_clip_dc(comp_b5_r, mb_work_ref * 0.40, mb_clip_mix_work, 0.30, dc5_amt, dist_cancel_a);
-  comp_b6_l = mb_clip6_l.mb_soft_clip_dc(comp_b6_l, mb_work_ref * 0.32, mb_clip_mix_work, 0.24, dc6_amt, dist_cancel_a);
-  comp_b6_r = mb_clip6_r.mb_soft_clip_dc(comp_b6_r, mb_work_ref * 0.32, mb_clip_mix_work, 0.24, dc6_amt, dist_cancel_a);
+  comp_b3_l = mb_clip3_l.mb_soft_clip_dc(comp_b3_l, mb_clip_th3, mb_clip_amt3, 0.42, dc3_amt, dist_cancel_a);
+  comp_b3_r = mb_clip3_r.mb_soft_clip_dc(comp_b3_r, mb_clip_th3, mb_clip_amt3, 0.42, dc3_amt, dist_cancel_a);
+  comp_b4_l = mb_clip4_l.mb_soft_clip_dc(comp_b4_l, mb_clip_th4, mb_clip_amt4, 0.36, dc4_amt, dist_cancel_a);
+  comp_b4_r = mb_clip4_r.mb_soft_clip_dc(comp_b4_r, mb_clip_th4, mb_clip_amt4, 0.36, dc4_amt, dist_cancel_a);
+  comp_b5_l = mb_clip5_l.mb_soft_clip_dc(comp_b5_l, mb_clip_th5, mb_clip_amt5, 0.30, dc5_amt, dist_cancel_a);
+  comp_b5_r = mb_clip5_r.mb_soft_clip_dc(comp_b5_r, mb_clip_th5, mb_clip_amt5, 0.30, dc5_amt, dist_cancel_a);
+  comp_b6_l = mb_clip6_l.mb_soft_clip_dc(comp_b6_l, mb_clip_th6, mb_clip_amt6, 0.24, dc6_amt, dist_cancel_a);
+  comp_b6_r = mb_clip6_r.mb_soft_clip_dc(comp_b6_r, mb_clip_th6, mb_clip_amt6, 0.24, dc6_amt, dist_cancel_a);
 
 );
 
@@ -3937,47 +3962,52 @@ comp_p4_l = comp_b4_l * comp_g4; comp_p4_r = comp_b4_r * comp_g4;
 comp_p5_l = comp_b5_l * comp_g5; comp_p5_r = comp_b5_r * comp_g5;
 comp_p6_l = comp_b6_l * comp_g6; comp_p6_r = comp_b6_r * comp_g6;
 
-broadcast_density_active ? (
-comp_post_b1 = absmax2(comp_p1_l, comp_p1_r) + 0.0000001;
-comp_post_b2 = absmax2(comp_p2_l, comp_p2_r) + 0.0000001;
-comp_post_b3 = absmax2(comp_p3_l, comp_p3_r) + 0.0000001;
+// Smooth's Density transfer is structurally flat: the band gains are exactly
+// unity, the limiter fork is fully mixed out, Shape recovery permission is
+// zero and the Shape servo is an identity. The branch below therefore keeps
+// the exact compressor feed and bypasses work whose result can only be 1.
+broadcast_density_active && core_mode!==2 ? (
+shape_recovery_active ? (
+    comp_post_b1 = absmax2(comp_p1_l, comp_p1_r) + 0.0000001;
+    comp_post_b2 = absmax2(comp_p2_l, comp_p2_r) + 0.0000001;
+    comp_post_b3 = absmax2(comp_p3_l, comp_p3_r) + 0.0000001;
 
-shape_rec_comp_ratio1_blk = max(shape_rec_comp_ratio1_blk, sc_pre_b1 / comp_post_b1);
-shape_rec_comp_ratio2_blk = max(shape_rec_comp_ratio2_blk, sc_pre_b2 / comp_post_b2);
-shape_rec_comp_ratio3_blk = max(shape_rec_comp_ratio3_blk, sc_pre_b3 / comp_post_b3);
+    shape_rec_comp_ratio1_blk = max(shape_rec_comp_ratio1_blk, sc_pre_b1 / comp_post_b1);
+    shape_rec_comp_ratio2_blk = max(shape_rec_comp_ratio2_blk, sc_pre_b2 / comp_post_b2);
+    shape_rec_comp_ratio3_blk = max(shape_rec_comp_ratio3_blk, sc_pre_b3 / comp_post_b3);
 
-shape_rec_heavy_tick ? (
-  comp_loss1_db = max(0, lin2db(shape_rec_comp_ratio1_blk) - 0.18);
-  comp_loss2_db = max(0, lin2db(shape_rec_comp_ratio2_blk) - 0.18);
-  comp_loss3_db = max(0, lin2db(shape_rec_comp_ratio3_blk) - 0.25);
+    shape_rec_heavy_tick ? (
+      comp_loss1_db = max(0, lin2db(shape_rec_comp_ratio1_blk) - 0.18);
+      comp_loss2_db = max(0, lin2db(shape_rec_comp_ratio2_blk) - 0.18);
+      comp_loss3_db = max(0, lin2db(shape_rec_comp_ratio3_blk) - 0.25);
 
-  comp_rec1_target_db = min(comp_loss1_db * 0.55, 2.30) * sc_recovery_permission;
-  comp_rec2_target_db = min(comp_loss2_db * 0.62, 2.45) * sc_recovery_permission;
-  comp_rec3_target_db = min(comp_loss3_db * 0.18, 0.65) * sc_recovery_permission;
+      comp_rec1_target_db = min(comp_loss1_db * 0.55, 2.30) * sc_recovery_permission;
+      comp_rec2_target_db = min(comp_loss2_db * 0.62, 2.45) * sc_recovery_permission;
+      comp_rec3_target_db = min(comp_loss3_db * 0.18, 0.65) * sc_recovery_permission;
 
-  comp_rec1_target_db < shape_comp_rec1_db ?
-    shape_comp_rec1_db += shape_rec_release_blk * (comp_rec1_target_db - shape_comp_rec1_db) :
-    shape_comp_rec1_db += shape_rec_attack_blk * (comp_rec1_target_db - shape_comp_rec1_db);
-  comp_rec2_target_db < shape_comp_rec2_db ?
-    shape_comp_rec2_db += shape_rec_release_blk * (comp_rec2_target_db - shape_comp_rec2_db) :
-    shape_comp_rec2_db += shape_rec_attack_blk * (comp_rec2_target_db - shape_comp_rec2_db);
-  comp_rec3_target_db < shape_comp_rec3_db ?
-    shape_comp_rec3_db += shape_rec_release_blk * (comp_rec3_target_db - shape_comp_rec3_db) :
-    shape_comp_rec3_db += shape_rec_attack_blk * (comp_rec3_target_db - shape_comp_rec3_db);
+      comp_rec1_target_db < shape_comp_rec1_db ?
+        shape_comp_rec1_db += shape_rec_release_blk * (comp_rec1_target_db - shape_comp_rec1_db) :
+        shape_comp_rec1_db += shape_rec_attack_blk * (comp_rec1_target_db - shape_comp_rec1_db);
+      comp_rec2_target_db < shape_comp_rec2_db ?
+        shape_comp_rec2_db += shape_rec_release_blk * (comp_rec2_target_db - shape_comp_rec2_db) :
+        shape_comp_rec2_db += shape_rec_attack_blk * (comp_rec2_target_db - shape_comp_rec2_db);
+      comp_rec3_target_db < shape_comp_rec3_db ?
+        shape_comp_rec3_db += shape_rec_release_blk * (comp_rec3_target_db - shape_comp_rec3_db) :
+        shape_comp_rec3_db += shape_rec_attack_blk * (comp_rec3_target_db - shape_comp_rec3_db);
 
-  comp_rec1_gain = db2lin(shape_comp_rec1_db);
-  comp_rec2_gain = db2lin(shape_comp_rec2_db);
-  comp_rec3_gain = db2lin(shape_comp_rec3_db);
+      comp_rec1_gain = db2lin(shape_comp_rec1_db);
+      comp_rec2_gain = db2lin(shape_comp_rec2_db);
+      comp_rec3_gain = db2lin(shape_comp_rec3_db);
 
-  shape_rec_comp_ratio1_blk = shape_rec_comp_ratio2_blk = shape_rec_comp_ratio3_blk = 1;
+      shape_rec_comp_ratio1_blk = shape_rec_comp_ratio2_blk = shape_rec_comp_ratio3_blk = 1;
+    );
+
+    comp_p1_l *= comp_rec1_gain; comp_p1_r *= comp_rec1_gain;
+    comp_p2_l *= comp_rec2_gain; comp_p2_r *= comp_rec2_gain;
+    comp_p3_l *= comp_rec3_gain; comp_p3_r *= comp_rec3_gain;
 );
 
-comp_p1_l *= comp_rec1_gain; comp_p1_r *= comp_rec1_gain;
-comp_p2_l *= comp_rec2_gain; comp_p2_r *= comp_rec2_gain;
-comp_p3_l *= comp_rec3_gain; comp_p3_r *= comp_rec3_gain;
-
-// Move the event limiter toward a serial compressor feed as peak-control
-// authority rises. Keep the band shaver at its auditioned 35% mix.
+// Blend the event limiter toward the serial compressor feed.
 lim_src1_l = c42 >= 1 ? comp_p1_l : mb_src1_l + (comp_p1_l - mb_src1_l)*c42;
 lim_src1_r = c42 >= 1 ? comp_p1_r : mb_src1_r + (comp_p1_r - mb_src1_r)*c42;
 lim_src2_l = c42 >= 1 ? comp_p2_l : mb_src2_l + (comp_p2_l - mb_src2_l)*c42;
@@ -3997,13 +4027,6 @@ lim_b3_det = absmax2(lim_src3_l, lim_src3_r);
 lim_b4_det = absmax2(lim_src4_l, lim_src4_r);
 lim_b5_det = absmax2(lim_src5_l, lim_src5_r);
 lim_b6_det = absmax2(lim_src6_l, lim_src6_r);
-
-lim_quiet1 = lim_work1*(1-0.000000000001);
-lim_quiet2 = lim_work2*(1-0.000000000001);
-lim_quiet3 = lim_work3*(1-0.000000000001);
-lim_quiet4 = lim_work4*(1-0.000000000001);
-lim_quiet5 = lim_work5*(1-0.000000000001);
-lim_quiet6 = lim_work6*(1-0.000000000001);
 
 lim_g1_raw = mb_ev1.band_event_gain_auto(lim_b1_det, lim_work1_db, lim_quiet1, mb_event_attack, mb_event_release_fast, mb_event_release_slow);
 lim_g2_raw = mb_ev2.band_event_gain_auto(lim_b2_det, lim_work2_db, lim_quiet2, mb_event_attack, mb_event_release_fast, mb_event_release_slow);
@@ -4030,12 +4053,10 @@ lim_p4_l *= mb_presence_post; lim_p4_r *= mb_presence_post;
 lim_p5_l *= mb_presence_post; lim_p5_r *= mb_presence_post;
 lim_p6_l *= mb_brilliance_post; lim_p6_r *= mb_brilliance_post;
 
-lim_soft_amt = 0.35;
-lim_soft_shape = 0.75;
-lim_p1_l = lim_band_clip(lim_p1_l, lim_work1, lim_soft_amt, lim_soft_shape);
-lim_p1_r = lim_band_clip(lim_p1_r, lim_work1, lim_soft_amt, lim_soft_shape);
-lim_p2_l = lim_band_clip(lim_p2_l, lim_work2, lim_soft_amt, lim_soft_shape);
-lim_p2_r = lim_band_clip(lim_p2_r, lim_work2, lim_soft_amt, lim_soft_shape);
+lim_p1_l = lim_band_clip(lim_p1_l, lim_work1, low_event_shave_mix, lim_soft_shape);
+lim_p1_r = lim_band_clip(lim_p1_r, lim_work1, low_event_shave_mix, lim_soft_shape);
+lim_p2_l = lim_band_clip(lim_p2_l, lim_work2, low_event_shave_mix, lim_soft_shape);
+lim_p2_r = lim_band_clip(lim_p2_r, lim_work2, low_event_shave_mix, lim_soft_shape);
 lim_p3_l = lim_band_clip(lim_p3_l, lim_work3, lim_soft_amt, lim_soft_shape);
 lim_p3_r = lim_band_clip(lim_p3_r, lim_work3, lim_soft_amt, lim_soft_shape);
 lim_p4_l = lim_band_clip(lim_p4_l, lim_work4, lim_soft_amt, lim_soft_shape);
@@ -4045,50 +4066,46 @@ lim_p5_r = lim_band_clip(lim_p5_r, lim_work5, lim_soft_amt, lim_soft_shape);
 lim_p6_l = lim_band_clip(lim_p6_l, lim_work6, lim_soft_amt, lim_soft_shape);
 lim_p6_r = lim_band_clip(lim_p6_r, lim_work6, lim_soft_amt, lim_soft_shape);
 
-lim_post_b1 = absmax2(lim_p1_l, lim_p1_r) + 0.0000001;
-lim_post_b2 = absmax2(lim_p2_l, lim_p2_r) + 0.0000001;
-lim_post_b3 = absmax2(lim_p3_l, lim_p3_r) + 0.0000001;
+shape_recovery_active ? (
+    lim_post_b1 = absmax2(lim_p1_l, lim_p1_r) + 0.0000001;
+    lim_post_b2 = absmax2(lim_p2_l, lim_p2_r) + 0.0000001;
+    lim_post_b3 = absmax2(lim_p3_l, lim_p3_r) + 0.0000001;
 
-shape_rec_lim_ratio1_blk = max(shape_rec_lim_ratio1_blk, sc_pre_b1 / lim_post_b1);
-shape_rec_lim_ratio2_blk = max(shape_rec_lim_ratio2_blk, sc_pre_b2 / lim_post_b2);
-shape_rec_lim_ratio3_blk = max(shape_rec_lim_ratio3_blk, sc_pre_b3 / lim_post_b3);
+    shape_rec_lim_ratio1_blk = max(shape_rec_lim_ratio1_blk, sc_pre_b1 / lim_post_b1);
+    shape_rec_lim_ratio2_blk = max(shape_rec_lim_ratio2_blk, sc_pre_b2 / lim_post_b2);
+    shape_rec_lim_ratio3_blk = max(shape_rec_lim_ratio3_blk, sc_pre_b3 / lim_post_b3);
 
-shape_rec_heavy_tick ? (
-  lim_loss1_db = max(0, lin2db(shape_rec_lim_ratio1_blk) - 0.18);
-  lim_loss2_db = max(0, lin2db(shape_rec_lim_ratio2_blk) - 0.18);
-  lim_loss3_db = max(0, lin2db(shape_rec_lim_ratio3_blk) - 0.25);
+    shape_rec_heavy_tick ? (
+      lim_loss1_db = max(0, lin2db(shape_rec_lim_ratio1_blk) - 0.18);
+      lim_loss2_db = max(0, lin2db(shape_rec_lim_ratio2_blk) - 0.18);
+      lim_loss3_db = max(0, lin2db(shape_rec_lim_ratio3_blk) - 0.25);
 
-  lim_rec1_target_db = min(lim_loss1_db * 0.62, 2.60) * sc_recovery_permission;
-  lim_rec2_target_db = min(lim_loss2_db * 0.70, 2.75) * sc_recovery_permission;
-  lim_rec3_target_db = min(lim_loss3_db * 0.20, 0.75) * sc_recovery_permission;
+      lim_rec1_target_db = min(lim_loss1_db * 0.62, 2.60) * sc_recovery_permission;
+      lim_rec2_target_db = min(lim_loss2_db * 0.70, 2.75) * sc_recovery_permission;
+      lim_rec3_target_db = min(lim_loss3_db * 0.20, 0.75) * sc_recovery_permission;
 
-  lim_rec1_target_db < shape_lim_rec1_db ?
-    shape_lim_rec1_db += shape_rec_release_blk * (lim_rec1_target_db - shape_lim_rec1_db) :
-    shape_lim_rec1_db += shape_rec_attack_blk * (lim_rec1_target_db - shape_lim_rec1_db);
-  lim_rec2_target_db < shape_lim_rec2_db ?
-    shape_lim_rec2_db += shape_rec_release_blk * (lim_rec2_target_db - shape_lim_rec2_db) :
-    shape_lim_rec2_db += shape_rec_attack_blk * (lim_rec2_target_db - shape_lim_rec2_db);
-  lim_rec3_target_db < shape_lim_rec3_db ?
-    shape_lim_rec3_db += shape_rec_release_blk * (lim_rec3_target_db - shape_lim_rec3_db) :
-    shape_lim_rec3_db += shape_rec_attack_blk * (lim_rec3_target_db - shape_lim_rec3_db);
+      lim_rec1_target_db < shape_lim_rec1_db ?
+        shape_lim_rec1_db += shape_rec_release_blk * (lim_rec1_target_db - shape_lim_rec1_db) :
+        shape_lim_rec1_db += shape_rec_attack_blk * (lim_rec1_target_db - shape_lim_rec1_db);
+      lim_rec2_target_db < shape_lim_rec2_db ?
+        shape_lim_rec2_db += shape_rec_release_blk * (lim_rec2_target_db - shape_lim_rec2_db) :
+        shape_lim_rec2_db += shape_rec_attack_blk * (lim_rec2_target_db - shape_lim_rec2_db);
+      lim_rec3_target_db < shape_lim_rec3_db ?
+        shape_lim_rec3_db += shape_rec_release_blk * (lim_rec3_target_db - shape_lim_rec3_db) :
+        shape_lim_rec3_db += shape_rec_attack_blk * (lim_rec3_target_db - shape_lim_rec3_db);
 
-  lim_rec1_gain = db2lin(shape_lim_rec1_db);
-  lim_rec2_gain = db2lin(shape_lim_rec2_db);
-  lim_rec3_gain = db2lin(shape_lim_rec3_db);
+      lim_rec1_gain = db2lin(shape_lim_rec1_db);
+      lim_rec2_gain = db2lin(shape_lim_rec2_db);
+      lim_rec3_gain = db2lin(shape_lim_rec3_db);
 
-  shape_rec_lim_ratio1_blk = shape_rec_lim_ratio2_blk = shape_rec_lim_ratio3_blk = 1;
+      shape_rec_lim_ratio1_blk = shape_rec_lim_ratio2_blk = shape_rec_lim_ratio3_blk = 1;
+    );
+
+    lim_p1_l *= lim_rec1_gain; lim_p1_r *= lim_rec1_gain;
+    lim_p2_l *= lim_rec2_gain; lim_p2_r *= lim_rec2_gain;
+    lim_p3_l *= lim_rec3_gain; lim_p3_r *= lim_rec3_gain;
 );
 
-lim_p1_l *= lim_rec1_gain; lim_p1_r *= lim_rec1_gain;
-lim_p2_l *= lim_rec2_gain; lim_p2_r *= lim_rec2_gain;
-lim_p3_l *= lim_rec3_gain; lim_p3_r *= lim_rec3_gain;
-
-comp_p1_l *= mb_comp_fork_cal_gain; comp_p1_r *= mb_comp_fork_cal_gain;
-comp_p2_l *= mb_comp_fork_cal_gain; comp_p2_r *= mb_comp_fork_cal_gain;
-comp_p3_l *= mb_comp_fork_cal_gain; comp_p3_r *= mb_comp_fork_cal_gain;
-comp_p4_l *= mb_comp_fork_cal_gain; comp_p4_r *= mb_comp_fork_cal_gain;
-comp_p5_l *= mb_comp_fork_cal_gain; comp_p5_r *= mb_comp_fork_cal_gain;
-comp_p6_l *= mb_comp_fork_cal_gain; comp_p6_r *= mb_comp_fork_cal_gain;
 lim_p1_l *= mb_limiter_fork_cal_gain; lim_p1_r *= mb_limiter_fork_cal_gain;
 lim_p2_l *= mb_limiter_fork_cal_gain; lim_p2_r *= mb_limiter_fork_cal_gain;
 lim_p3_l *= mb_limiter_fork_cal_gain; lim_p3_r *= mb_limiter_fork_cal_gain;
@@ -4241,7 +4258,6 @@ podcast_contour>0 ? (
  p2_l*=podcast_low_makeup2;p2_r*=podcast_low_makeup2;
 );
 
-
 effective_snubber_lookahead > 0 ? (
   srdpos = snub_wrpos - effective_snubber_lookahead;
   srdpos < 0 ? srdpos += snub_buf_len;
@@ -4370,13 +4386,14 @@ p4_l = dp4_l; p4_r = dp4_r;
 p5_l = dp5_l; p5_r = dp5_r;
 p6_l = dp6_l; p6_r = dp6_r;
 
-
 sum_l = p1_l + p2_l + p3_l + p4_l + p5_l + p6_l;
 sum_r = p1_r + p2_r + p3_r + p4_r + p5_r + p6_r;
-recomb_l = soft_clip_knee(sum_l, recomb_clip_thresh, recomb_clip_knee);
-recomb_r = soft_clip_knee(sum_r, recomb_clip_thresh, recomb_clip_knee);
-l = sum_l + recomb_control * (recomb_l - sum_l);
-r = sum_r + recomb_control * (recomb_r - sum_r);
+core_mode!==1 && recomb_control>0 ? (
+  recomb_l = soft_clip_knee(sum_l, recomb_clip_thresh, recomb_clip_knee);
+  recomb_r = soft_clip_knee(sum_r, recomb_clip_thresh, recomb_clip_knee);
+  l = sum_l + recomb_control * (recomb_l - sum_l);
+  r = sum_r + recomb_control * (recomb_r - sum_r);
+) : (l=sum_l;r=sum_r;);
 
 transition_fill > 0 ? (
   l = transition_peak_l.biquad_run(l);
@@ -4388,20 +4405,37 @@ low_bass_floor > 0 ? (
   r = low_floor_r.biquad_run(r);
 );
 
-
   post_xt2_smooth_drive_amt > 0.0000001 ? (
     l = post_xt2_round_l.smooth_drive_rounder(l, post_xt2_smooth_drive_amt) * post_xt2_smooth_recovery_gain;
     r = post_xt2_round_r.smooth_drive_rounder(r, post_xt2_smooth_drive_amt) * post_xt2_smooth_recovery_gain;
   );
 
-  l *= mb_limiter_handoff_cal_gain;
-  r *= mb_limiter_handoff_cal_gain;
-
   l *= density_output_gain;
   r *= density_output_gain;
+  // Same causal stereo-linked feedback law as OptiLabFeedbackClipper.h.
+  core_mode===1 ? (
+    dfb_den=max(dfb_power,0.000000000001);
+    dfb_desired=1;
+    dfb_residual>(0.00045*0.25)*dfb_den ? (
+      dfb_ratio=dfb_residual/dfb_den;
+      dfb_desired=1-smoothstep01((dfb_ratio-0.00045*0.35)/0.00045);
+    );
+    dfb_authority+=(dfb_desired<dfb_authority ? dfb_fast : dfb_slow)*(dfb_desired-dfb_authority);
+    dfb_a=clamp(dfb_authority,0,1);
+    dfb_knee=1-dfb_knee_range*dfb_a;
+    dfb_dl=dfb_dr=0;
+    abs(l)>dfb_knee || abs(r)>dfb_knee ? (
+      dfb_mix=0.65+0.35*dfb_a;
+      dfb_curve=0.68-0.18*dfb_mix;
+      dfb_dl=dfb_mix*(soft_clip_knee(l,dfb_knee,dfb_curve)-l);
+      dfb_dr=dfb_mix*(soft_clip_knee(r,dfb_knee,dfb_curve)-r);
+    );
+    l+=dfb_dl;r+=dfb_dr;
+    dfb_residual+=dfb_fast*((dfb_dl*dfb_dl+dfb_dr*dfb_dr)*0.5-dfb_residual);
+    dfb_power+=dfb_fast*((l*l+r*r)*0.5-dfb_power);
+  );
 
-
-stereo_section_active ? (
+stereo_section_active && (core_mode===1 || p054!==100) ? (
  mid=(l+r)*0.5;side=(l-r)*0.5;width_scale=p054*0.01;width_extra_request=max(0,width_scale-1);
  se_side=se_process(mid,side,width_extra_request);
  p054<100 ? (l=mid+side*width_scale;r=mid-side*width_scale;)
@@ -4430,26 +4464,31 @@ hybrid_cand_l=l;hybrid_cand_r=r;
 );
 hybrid_candidate_l[hybrid_write]=hybrid_cand_l;hybrid_candidate_r[hybrid_write]=hybrid_cand_r;
 hybrid_delta_l=hybrid_cand_l-l;hybrid_delta_r=hybrid_cand_r-r;
-hybrid_old_ref=hybrid_refe[hybrid_energy_write];
-hybrid_old_delta=hybrid_deltae[hybrid_energy_write];
-hybrid_ref_sum-=hybrid_old_ref;
-hybrid_delta_sum-=hybrid_old_delta;
+hybrid_expired_energy=hybrid_energy_write-hybrid_window_spl;
+hybrid_expired_energy<0 ? hybrid_expired_energy+=hybrid_energy_len;
+hybrid_energy_count>=hybrid_window_spl ? (
+  hybrid_ref_sum-=hybrid_refe[hybrid_expired_energy];
+  hybrid_delta_sum-=hybrid_deltae[hybrid_expired_energy];
+);
 hybrid_new_ref=l*l+r*r;
 hybrid_new_delta=hybrid_delta_l*hybrid_delta_l+hybrid_delta_r*hybrid_delta_r;
 hybrid_refe[hybrid_energy_write]=hybrid_new_ref;
 hybrid_deltae[hybrid_energy_write]=hybrid_new_delta;
 hybrid_ref_sum+=hybrid_new_ref;
 hybrid_delta_sum+=hybrid_new_delta;
-// Match native modulo wrapping when automation shrinks the history window.
-hybrid_energy_write=(hybrid_energy_write+1)%hybrid_window_spl;
-hybrid_energy_count=min(hybrid_energy_count+1,hybrid_window_spl);
-hybrid_ref_rms=sqrt(max(hybrid_ref_sum,0)/max(2*hybrid_energy_count,1));
+hybrid_energy_write+=1;
+hybrid_energy_write===hybrid_energy_len ? hybrid_energy_write=0;
+hybrid_energy_count=min(hybrid_energy_count+1,hybrid_energy_len);
+hybrid_ref_rms=sqrt(max(hybrid_ref_sum,0)/max(2*min(hybrid_energy_count,hybrid_window_spl),1));
 hybrid_ref_rms<hybrid_quiet_threshold ? hybrid_burden_target=1 : (
   hybrid_ratio=max(hybrid_delta_sum,0)/max(hybrid_ref_sum,0.000000000000000001);
-  hybrid_burden_db=hybrid_ratio>0.000000000001?4.342944819032518*log(hybrid_ratio):-120;
-  hybrid_burden_db<=c09 ? hybrid_burden_target=1 : hybrid_burden_db>=hybrid_guard_reject ? hybrid_burden_target=0 : (
-    hybrid_bt=hybrid_smooth01((hybrid_burden_db-c09)/(hybrid_guard_reject-c09));
-    hybrid_burden_target=1-hybrid_bt;
+  hybrid_ratio_shortcut && hybrid_ratio<hybrid_accept_ratio_safe ? hybrid_burden_target=1
+    : hybrid_ratio_shortcut && hybrid_ratio>hybrid_reject_ratio_safe ? hybrid_burden_target=0 : (
+    hybrid_burden_db=hybrid_ratio>0.000000000001?4.342944819032518*log(hybrid_ratio):-120;
+    hybrid_burden_db<=c09 ? hybrid_burden_target=1 : hybrid_burden_db>=hybrid_guard_reject ? hybrid_burden_target=0 : (
+      hybrid_bt=smoothstep01((hybrid_burden_db-c09)/(hybrid_guard_reject-c09));
+      hybrid_burden_target=1-hybrid_bt;
+    );
   );
 );
 hybrid_burden_target<hybrid_burden_accept ? hybrid_burden_accept=hybrid_burden_target+hybrid_burden_attack*(hybrid_burden_accept-hybrid_burden_target) : hybrid_burden_accept=hybrid_burden_target+hybrid_burden_release*(hybrid_burden_accept-hybrid_burden_target);
@@ -4468,8 +4507,8 @@ hybrid_new_event ? (
 hybrid_end_event&&hybrid_event_start_abs>=0 ? (
   hybrid_duration=hybrid_clock-hybrid_event_start_abs;
   hybrid_duration_ms=hybrid_duration*1000/srate_safe;
-  hybrid_low_gate=hybrid_smooth01((hybrid_duration_ms-0.45)/0.15);
-  hybrid_high_gate=1-hybrid_smooth01((hybrid_duration_ms-1.50)/0.50);
+  hybrid_low_gate=smoothstep01((hybrid_duration_ms-0.45)/0.15);
+  hybrid_high_gate=1-smoothstep01((hybrid_duration_ms-1.50)/0.50);
   hybrid_tonal_gate=hybrid_event_corr>=c13?0:1;
   hybrid_event_accept=hybrid_low_gate*hybrid_high_gate*hybrid_tonal_gate;
   hybrid_duration>hybrid_classifier_spl ? hybrid_event_accept=0;
@@ -4479,7 +4518,7 @@ hybrid_end_event&&hybrid_event_start_abs>=0 ? (
       hybrid_event_peak=max(hybrid_event_peak,absmax2(hybrid_raw_l[hybrid_crest_idx],hybrid_raw_r[hybrid_crest_idx]));
       hybrid_crest_idx+=1;hybrid_crest_idx>=hybrid_buf_len?hybrid_crest_idx=0;
     );
-    hybrid_crest_gate=hybrid_smooth01(hybrid_event_peak/max(hybrid_ref_rms,0.000000000001)-2.2);
+    hybrid_crest_gate=smoothstep01(hybrid_event_peak/max(hybrid_ref_rms,0.000000000001)-2.2);
     hybrid_event_accept*=1-early_shaver_crest_weight*(1-hybrid_crest_gate);
   );
   hybrid_fill=hybrid_event_start_ring;
@@ -4506,27 +4545,40 @@ dc_cancel>0 ? (
 tonal.up_process(l,r,hybrid_class_raw_l,hybrid_class_raw_r,1,hybrid_makeup[hybrid_class_read]);
 l=up_out_l*up_drive;r=up_out_r*up_drive;
 final_planner.up_process(l,r,up_ref_l*up_drive,up_ref_r*up_drive,up_prior,1);
-l=up_out_l;r=up_out_r;cp_final_control_gain=up_prior;
-p080===1 ? (l=cf_lp1_l.biquad_run(l);r=cf_lp1_r.biquad_run(r);)
+l=up_out_l;r=up_out_r;
+core_mode===0 && p080<=1 ? (
+  podcast_top_target=p080===1 ? 1 : 0;
+  podcast_top_mix<podcast_top_target ? (
+    podcast_top_mix=min(podcast_top_target,podcast_top_mix+podcast_top_mix_step);
+    podcast_top_mix>1-0.000000000001 ? podcast_top_mix=1;
+  ) : podcast_top_mix>podcast_top_target ? (
+    podcast_top_mix=max(podcast_top_target,podcast_top_mix-podcast_top_mix_step);
+    podcast_top_mix<0.000000000001 ? podcast_top_mix=0;
+  );
+  podcast_top_mix===1 ? (l=cf_lp1_l.biquad_run(l);r=cf_lp1_r.biquad_run(r);)
+    : podcast_top_mix>0 ? (
+      l+=(cf_lp1_l.biquad_run(l)-l)*podcast_top_mix;
+      r+=(cf_lp1_r.biquad_run(r)-r)*podcast_top_mix;
+    );
+) : p080===1 ? (l=cf_lp1_l.biquad_run(l);r=cf_lp1_r.biquad_run(r);)
  : p080>=2 ? (l=cf_lp2_l.biquad_run(cf_lp1_l.biquad_run(l));r=cf_lp2_r.biquad_run(cf_lp1_r.biquad_run(r)););
 deemph_after ? (l=deemph_l.fm_deemph(l,pre_k);r=deemph_r.fm_deemph(r,pre_k););
 l-=fcs_res_l.onepole_lp(l-hard_limit(l,fcs_thresh_setting),fcs_residue_a)*overshoot_amt;
 r-=fcs_res_r.onepole_lp(r-hard_limit(r,fcs_thresh_setting),fcs_residue_a)*overshoot_amt;
 final_section_proc_l=l;final_section_proc_r=r;
-hybrid_write=(hybrid_write+1)%hybrid_buf_len;hybrid_clock+=1;
+hybrid_write+=1;hybrid_write>=hybrid_buf_len ? hybrid_write=0;hybrid_clock+=1;
 delivery_w=delivery_wrpos;
 delivery_buf_l[delivery_w]=final_section_proc_l;
 delivery_buf_r[delivery_w]=final_section_proc_r;
 delivery_sample_peak=absmax2(final_section_proc_l,final_section_proc_r);
-delivery_required[delivery_w]=delivery_sample_peak>delivery_target ? delivery_target/delivery_sample_peak : 1;
-delivery_t=delivery_detector_taps-1;
-loop(delivery_detector_taps-1,
-  delivery_hist_l[delivery_t]=delivery_hist_l[delivery_t-1];
-  delivery_hist_r[delivery_t]=delivery_hist_r[delivery_t-1];
-  delivery_t-=1;
-);
-delivery_hist_l[0]=final_section_proc_l;
-delivery_hist_r[0]=final_section_proc_r;
+delivery_set_required(delivery_w,delivery_sample_peak>delivery_target ? delivery_target/delivery_sample_peak : 1);
+// Mirrored ring provides a contiguous newest-to-oldest history without
+// shifting 256 cells per sample. Phase-major coefficients keep reads linear.
+delivery_hist_head-=1;
+delivery_hist_head<0 ? delivery_hist_head=delivery_detector_taps-1;
+delivery_hist_l[delivery_hist_head]=delivery_hist_l[delivery_hist_head+delivery_detector_taps]=final_section_proc_l;
+delivery_hist_r[delivery_hist_head]=delivery_hist_r[delivery_hist_head+delivery_detector_taps]=final_section_proc_r;
+final_section_proc_l!==final_section_proc_r ? delivery_mono_countdown=delivery_detector_taps : delivery_mono_countdown>0 ? delivery_mono_countdown-=1;
 
 delivery_sust_l+=delivery_sust_coeff*(final_section_proc_l-delivery_sust_l);
 delivery_sust_r+=delivery_sust_coeff*(final_section_proc_r-delivery_sust_r);
@@ -4535,7 +4587,7 @@ delivery_sust_counter-=1;
 delivery_sust_counter<=0 ? (
   delivery_sust_req=delivery_sust_peak>delivery_target ? delivery_target/max(delivery_sust_peak,0.000000000001) : 1;
   delivery_sust_hist[delivery_sust_wrpos]=delivery_sust_req;
-  delivery_sust_wrpos=(delivery_sust_wrpos+1)%delivery_sust_hist_len;
+  delivery_sust_wrpos+=1;delivery_sust_wrpos>=delivery_sust_hist_len ? delivery_sust_wrpos=0;
   delivery_sust_target=1;
   delivery_i=0;
   loop(delivery_sust_hist_len,
@@ -4552,36 +4604,70 @@ delivery_peak=0;
  : cp_quiet_count>0 ? cp_quiet_count-=1;
 cp_quiet_count!==0 ? (
 delivery_p=0;
+delivery_coeff_base=0;
+delivery_mono_countdown===0 ? (
+// Dual-mono history: the right sum is bit-identical to the left sum.
+loop(delivery_detector_phases,
+  delivery_sum_l=0;
+  delivery_t=0;
+  loop(delivery_detector_taps,
+    delivery_c=delivery_coeff[delivery_coeff_base+delivery_t];
+    delivery_sum_l+=delivery_hist_l[delivery_hist_head+delivery_t]*delivery_c;
+    delivery_t+=1;
+  );
+  delivery_peak=max(delivery_peak,abs(delivery_sum_l));
+  delivery_p+=1;
+  delivery_coeff_base+=delivery_detector_taps;
+);
+) : (
 loop(delivery_detector_phases,
   delivery_sum_l=0; delivery_sum_r=0;
   delivery_t=0;
   loop(delivery_detector_taps,
-    delivery_c=delivery_coeff[delivery_t*delivery_detector_phases+delivery_p];
-    delivery_sum_l+=delivery_hist_l[delivery_t]*delivery_c;
-    delivery_sum_r+=delivery_hist_r[delivery_t]*delivery_c;
+    delivery_c=delivery_coeff[delivery_coeff_base+delivery_t];
+    delivery_sum_l+=delivery_hist_l[delivery_hist_head+delivery_t]*delivery_c;
+    delivery_sum_r+=delivery_hist_r[delivery_hist_head+delivery_t]*delivery_c;
     delivery_t+=1;
   );
   delivery_peak=max(delivery_peak,absmax2(delivery_sum_l,delivery_sum_r));
   delivery_p+=1;
+  delivery_coeff_base+=delivery_detector_taps;
+);
 );
 );
 delivery_req=delivery_peak>delivery_target ? delivery_target/max(delivery_peak,0.000000000001) : 1;
 delivery_det_idx=delivery_w-delivery_detector_delay_spl;
 delivery_det_idx<0 ? delivery_det_idx+=delivery_buf_len;
-delivery_required[delivery_det_idx]=min(delivery_required[delivery_det_idx],delivery_req);
+delivery_set_required(delivery_det_idx,min(delivery_required[delivery_det_idx],delivery_req));
 
 delivery_read=delivery_w-delivery_lookahead_spl;
 delivery_read<0 ? delivery_read+=delivery_buf_len;
 delivery_target_gain=1;
 delivery_ahead=0;
-loop(delivery_anticipation_spl+1,
-  delivery_idx=delivery_read+delivery_ahead;
+delivery_idx=delivery_read;
+// Do not inspect unity-only blocks. Active blocks retain the original
+// forward scan and shape values, including when the window wraps.
+delivery_active_total>0 ? (
+while (
+  delivery_block=delivery_idx>>delivery_block_shift;
+  delivery_span=min(delivery_anticipation_spl+1-delivery_ahead,
+                    delivery_block_size-(delivery_idx&delivery_block_mask));
+  delivery_active_blocks[delivery_block]>0 ? (
+    loop(delivery_span,
+      delivery_req_now=delivery_required[delivery_idx];
+      delivery_shape_now=delivery_shape[delivery_ahead];
+      delivery_candidate_gain=delivery_req_now+(1-delivery_req_now)*delivery_shape_now;
+      delivery_target_gain=min(delivery_target_gain,delivery_candidate_gain);
+      delivery_ahead+=1;
+      delivery_idx+=1;
+    );
+  ) : (
+    delivery_ahead+=delivery_span;
+    delivery_idx+=delivery_span;
+  );
   delivery_idx>=delivery_buf_len ? delivery_idx-=delivery_buf_len;
-  delivery_req_now=delivery_required[delivery_idx];
-  delivery_shape_now=delivery_shape[delivery_ahead];
-  delivery_candidate_gain=delivery_req_now+(1-delivery_req_now)*delivery_shape_now;
-  delivery_target_gain=min(delivery_target_gain,delivery_candidate_gain);
-  delivery_ahead+=1;
+  delivery_ahead<=delivery_anticipation_spl;
+);
 );
 delivery_target_gain=min(delivery_target_gain,delivery_sust_smoothed);
 delivery_target_gain<delivery_gain ? delivery_gain=delivery_target_gain : delivery_gain=delivery_target_gain+delivery_release*(delivery_gain-delivery_target_gain);
@@ -4607,7 +4693,7 @@ final_load_counter >= 64 ? (
   agc_target_base_db = c08;
   agc_target = db2lin(agc_target_base_db + agc_lift_state_db - 0.35 * final_backoff_db);
 );
-delivery_required[delivery_read]=1;
+delivery_set_required(delivery_read,1);
 delivery_wrpos+=1; delivery_wrpos>=delivery_buf_len ? delivery_wrpos=0;
 
 normal_out_l = hard_limit(final_section_proc_l, ceiling);

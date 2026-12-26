@@ -10,7 +10,10 @@ from stage_macos import validate_public_tree, NAMES
 class PackagingTests(unittest.TestCase):
     def test_installer_choices_and_platforms(self):
         packages = [("com.example." + str(i), str(i) + ".pkg", title) for i, (_, _, title) in enumerate(PLUGIN_BUNDLES)]
-        root = ET.fromstring(distribution_xml("1.7.0", packages))
+        root = ET.fromstring(distribution_xml("2.0.0", packages))
+        self.assertEqual(root.findtext("title"), "OptiLab Core 2.0.0")
+        self.assertEqual([ref.get("version") for ref in root.findall("pkg-ref") if ref.get("version")],
+                         ["2.0.0"] * 3)
         self.assertEqual(root.find("options").get("hostArchitectures"), "arm64,x86_64")
         self.assertEqual(len(root.findall("choice")), 3)
         self.assertEqual(root.find("os-version").get("min"), "12.0")

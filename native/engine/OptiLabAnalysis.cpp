@@ -490,8 +490,8 @@ struct SectionState {
         if (completedBuckets < inputBuckets.size()) return;
         if (rollingInputPower <= kTiny && rollingOutputPower <= kTiny) return;
         const double change =
-            powerDb(rollingOutputPower / inputBuckets.size())
-            - powerDb(rollingInputPower / inputBuckets.size());
+            powerDb(rollingOutputPower / static_cast<double>(inputBuckets.size()))
+            - powerDb(rollingInputPower / static_cast<double>(inputBuckets.size()));
         maximumBoost = std::max(maximumBoost, change);
         maximumReduction = std::max(maximumReduction, -change);
     }

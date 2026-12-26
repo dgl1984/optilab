@@ -25,8 +25,8 @@ def main():
     args = ap.parse_args()
     source = Path(__file__).resolve().parents[1]
     build = args.build.resolve()
-    if "OPTILAB_NATIVE_ENGINE_REVISION:INTERNAL=1.7" not in (build / "CMakeCache.txt").read_text().splitlines():
-        raise ValueError("Native 1.7 engine revision not confirmed")
+    if "OPTILAB_NATIVE_ENGINE_REVISION:INTERNAL=2.0" not in (build / "CMakeCache.txt").read_text().splitlines():
+        raise ValueError("Native 2.0 engine revision not confirmed")
     stage = build / "portable"
     # Refuse stale output instead of deleting anything supplied by the caller.
     stage.mkdir(parents=True, exist_ok=False)
@@ -39,7 +39,7 @@ def main():
     shutil.copy2(juce / "modules/juce_audio_processors_headless/format_types/VST3_SDK/LICENSE.txt",
                  stage / "Licenses/VST3_SDK_LICENSE.txt")
     shutil.copytree(source / "docs", stage / "docs")
-    (stage / "BUILD_STATUS.txt").write_text("1.7 native universal build; JSFX distributed separately. Native CTest and both architecture checks are required by BUILD_MACOS.sh.\n", encoding="utf-8")
+    (stage / "BUILD_STATUS.txt").write_text("2.0 native universal build; JSFX distributed separately. Native CTest and both architecture checks are required by BUILD_MACOS.sh.\n", encoding="utf-8")
     for name in ("LICENSE", "NOTICE", "CHANGELOG.md", "RELEASING.md", "TESTING.md", "README.md", "RELEASE_NOTES.md"):
         shutil.copy2(source / name, stage / name)
     for name in NAMES:

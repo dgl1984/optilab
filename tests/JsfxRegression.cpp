@@ -4,17 +4,13 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
-#include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
-// Numbered internal values are inspected only to test the coordinator mapping.
-#define private public
 #include "OptiLabCore.h"
-#undef private
 
 namespace {
 using Fx = std::unique_ptr<ysfx_t, decltype(&ysfx_free)>;
@@ -37,8 +33,13 @@ struct Suite {
     std::string script;
     std::unique_ptr<ysfx_config_t, decltype(&ysfx_config_free)> config{ysfx_config_new(), ysfx_config_free};
     std::ofstream report;
+    std::ofstream capture;
     int cases = 0, failures = 0;
-    explicit Suite(const char* path, const char* reportPath) : script(path), report(reportPath) {
+    explicit Suite(const char* path, const char* reportPath, const char* capturePath = nullptr) : script(path), report(reportPath) {
+        if (capturePath) {
+            capture.open(capturePath, std::ios::binary);
+            if (!capture) throw std::runtime_error("Cannot open sample capture");
+        }
         if (!config || !report) throw std::runtime_error("Cannot initialize JSFX regression suite");
         ysfx_set_log_reporter(config.get(), [](intptr_t, ysfx_log_level, const char* text) {
             std::cerr << text << '\n';
@@ -85,6 +86,11 @@ struct Suite {
             }
             const float* inputs[]{left, right}; float* outputs[]{actualL, actualR};
             ysfx_process_float(fx, inputs, outputs, 2, 2, count);
+            if (capture.is_open()) {
+                capture.write(reinterpret_cast<const char*>(actualL), count * sizeof(float));
+                capture.write(reinterpret_cast<const char*>(actualR), count * sizeof(float));
+                if (!capture) throw std::runtime_error("Sample capture failed");
+            }
             for (int i = 0; i < count; ++i) {
                 if (!std::isfinite(actualL[i]) || !std::isfinite(actualR[i]) ||
                     !std::isfinite(expectedL[i]) || !std::isfinite(expectedR[i]))
@@ -99,6 +105,11 @@ struct Suite {
         }
         const double normalized = std::sqrt(error / std::max(energy, 1.0e-30));
         const auto delay = ysfx_get_pdc_delay(fx);
+        if (capture.is_open()) {
+            const double capturedDelay = delay;
+            capture.write(reinterpret_cast<const char*>(&capturedDelay), sizeof(capturedDelay));
+            if (!capture) throw std::runtime_error("Latency capture failed");
+        }
         report << label << '\t' << maximum << '\t' << normalized << '\t' << core.latencySamples() << '\t' << delay << '\n';
         report.flush(); ++cases;
         if (!std::isfinite(normalized) || maximum > tolerance || normalized > tolerance || core.latencySamples() != delay) {
@@ -122,7 +133,7 @@ struct Suite {
             float zeroL = 0, zeroR = 0, outL = 0, outR = 0;
             const float* inputs[]{&zeroL, &zeroR}; float* outputs[]{&outL, &outR};
             ysfx_process_float(fx.get(), inputs, outputs, 2, 2, 1);
-            const auto values = core.producer_.effectiveCoreValues();
+            const auto values = core.experimentalEffectiveValues();
             if (values.size() != coreValueCount) throw std::runtime_error("Unexpected core value count");
             for (const auto& [key, expected] : values) {
                 const auto* actual = ysfx_find_var(fx.get(), key.c_str());
@@ -155,7 +166,7 @@ struct Suite {
                 compare(fx.get(), core, "sweep/" + std::to_string(mode) + "/" +
                         std::to_string(direction) + "/" + std::to_string(adapt), 2048, 48000, origin);
                 origin += 2048;
-                const auto expected = core.producer_.effectiveCoreValues();
+                const auto expected = core.experimentalEffectiveValues();
                 for (const auto& [key, value] : expected) {
                     const auto actual = ysfx_find_var(fx.get(), key.c_str());
                     if (!actual || !std::isfinite(*actual) || std::abs(*actual - value) > 1.0e-9)
@@ -228,10 +239,16 @@ struct Suite {
 }
 int main(int argc, char** argv) {
     try {
-        if (argc < 3 || argc > 4) throw std::runtime_error("Usage: jsfx-regression SCRIPT REPORT [--thorough]");
-        const bool thorough = argc == 4 && std::string(argv[3]) == "--thorough";
-        if (argc == 4 && !thorough) throw std::runtime_error("Unknown test option");
-        Suite suite(argv[1], argv[2]); suite.parameters(); suite.rawUiChanges(); suite.states(); suite.bidirectional();
+        if (argc < 3) throw std::runtime_error("Usage: jsfx-regression SCRIPT REPORT [--thorough] [--capture FILE]");
+        bool thorough = false;
+        const char* capturePath = nullptr;
+        for (int i = 3; i < argc; ++i) {
+            const std::string option = argv[i];
+            if (option == "--thorough" && !thorough) thorough = true;
+            else if (option == "--capture" && !capturePath && i + 1 < argc) capturePath = argv[++i];
+            else throw std::runtime_error("Unknown or incomplete test option");
+        }
+        Suite suite(argv[1], argv[2], capturePath); suite.parameters(); suite.rawUiChanges(); suite.states(); suite.bidirectional();
         const std::vector<int> rates = thorough ? std::vector<int>{8000,11025,22050,32000,44100,48000,96000,192000,768000} : std::vector<int>{48000};
         const std::vector<double> drives = thorough ? std::vector<double>{-24,0,12} : std::vector<double>{0,12};
         for (int rate : rates) for (double drive : drives) for (int mode = 0; mode < 3; ++mode)
@@ -241,6 +258,10 @@ int main(int argc, char** argv) {
             for (double drive : {0.,12.}) for (int mode = 0; mode < 3; ++mode)
                 for (int adapt : {0,50,70,88,100}) suite.cold(48000,drive,mode,adapt,384000,signal);
         std::cout << suite.cases << " audio cases, " << suite.failures << " failed; absolute and normalized tolerance " << tolerance << '\n';
+        if (suite.capture.is_open()) {
+            suite.capture.close();
+            if (!suite.capture) throw std::runtime_error("Cannot finalize sample capture");
+        }
         return suite.failures ? 1 : 0;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 2; }
 }

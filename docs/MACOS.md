@@ -1,6 +1,6 @@
 # OptiLab Core on macOS
 
-OptiLab Core targets universal AU, VST3 and CLAP on Apple Silicon and Intel (macOS 12 or later). The existing accessible editor and host identities are preserved. The supplied Mac build report records 10 passing native tests and both executable slices; actual host and VoiceOver acceptance remain to be confirmed before Mac publication.
+OptiLab Core targets universal AU, VST3 and CLAP on Apple Silicon and Intel (macOS 12 or later). The existing accessible editor and host identities are preserved. A prior development build reported passing native tests and both executable slices. That is not a 2.0 build or host acceptance result. Rebuild and complete the Mac release checks before publication.
 
 ## Build
 

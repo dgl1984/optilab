@@ -2,8 +2,6 @@
 
 OptiLab Core ships public, reproducible tests so another developer can verify the released engine with deterministic fixtures and generated signals.
 
-The public test set is intentionally similar in spirit to Tone Trace and Space Trace: small deterministic fixtures, direct engine tests, wrapper-contract checks, and one clearly documented stress test for behavior that matters at the product boundary.
-
 ## 1. Native public regression suite
 
 Configure a build with testing enabled, build it, then run CTest.
@@ -26,7 +24,7 @@ The native development CTest suite covers:
 - Winamp integer-PCM delivery behavior;
 - delivery audit WAV and CSV smoke test across all three modes;
 - delivery and settings-dependent latency behavior, including 408 actual signal-onset configurations, and live changes of musical planner delay without discarding its history;
-- prepared recipe rejection for malformed values and input-drive bounds on the fast path;
+- prepared recipe rejection for malformed values, input-drive bounds and Auto-Adapt audio equivalence through the prepared path;
 - Windows wrapper contracts when those targets are available;
 - JUCE wrapper behavior when the JUCE target is available.
 
@@ -34,7 +32,7 @@ A passing CTest run means the tested public contracts pass for the tested candid
 
 ## 2. JSFX parity and state validation
 
-The companion ports the 1.7 native engine. Run the unchanged harness against this source; the validation script records the tested source hashes and results. Headless parity does not establish post-port REAPER accessibility or playback acceptance.
+The companion ports the 2.0 native engine. Run the unchanged harness against this source; the validation script records the tested source hashes and results. Headless parity does not establish post-port REAPER accessibility or playback acceptance.
 
 On Windows, run:
 

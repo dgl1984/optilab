@@ -1,4 +1,4 @@
-// Research-only four-stage same-pass taps for choir analysis.
+// Same-pass taps at four processing boundaries for stage analysis.
 #include "OptiLabCore.h"
 #include "WavFile.h"
 #include <algorithm>
@@ -13,7 +13,11 @@ int main(int argc, char** argv) {
     try {
         WavData input = readWavFile(argv[1]);
         if (input.channels != 2) throw std::runtime_error("Stereo WAV required");
-        const double adapt = std::stod(argv[3]);
+        std::size_t consumed = 0;
+        const std::string adaptText = argv[3];
+        const double adapt = std::stod(adaptText, &consumed);
+        if (consumed != adaptText.size() || !std::isfinite(adapt) || adapt < 0 || adapt > 100)
+            throw std::runtime_error("Auto-Adapt must be a finite number from 0 to 100");
         OptiLabCore core;
         auto settings = OptiLabCore::defaultParameters(OptiLabCore::Mode::StreamPolish);
         settings.autoAdaptPct=adapt;
@@ -51,7 +55,7 @@ int main(int argc, char** argv) {
             writeWavFile(name,stages[i]);
             double sum=0,peak=0;
             for(float x:stages[i].samples){sum+=double(x)*x;peak=std::max(peak,std::abs(double(x)));}
-            const auto rms=10*std::log10(std::max(sum/stages[i].samples.size(),1e-20));
+            const auto rms=10*std::log10(std::max(sum/static_cast<double>(stages[i].samples.size()),1e-20));
             const auto peakDb=20*std::log10(std::max(peak,1e-20));
             std::cout<<name<<" rms="<<rms<<" dBFS peak="<<peakDb<<" dBFS extra-align="<<extra[i]<<" samples\n";
         }

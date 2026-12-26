@@ -1,6 +1,6 @@
 # JSFX companion
 
-The companion ports the listening-approved 1.7 native engine, including fractional Auto-Adapt interpolation, the stacked musical limiters, reconstruction-aware delivery and settings-dependent latency. Its public sliders and graphical interface are preserved from 1.6. The December 2 candidate passed the standard numerical parity run: 324 coordinator states, 705 audio comparisons and 27 legacy session-recall cases. The validation harness records the exact native and JSFX source hashes. The recorded native and JSFX hashes match this source; subsequent release-note edits did not change the processing code. Actual REAPER host and realtime performance acceptance remain separate companion-specific release gates; they do not block a native-only release.
+The companion ports the 2.0 native engine, including fractional Auto-Adapt interpolation, the shared limiter and settings-dependent latency. Its public sliders and graphical interface are preserved from 1.6; the same saved values may sound different. Run VALIDATE_JSFX.bat against the current source for 705 standard audio comparisons or add -Thorough for 1,275 comparisons. Both runs also check 27 legacy recalls and 324 coordinator states. The validation harness records the exact native and JSFX source hashes; results from earlier source revisions do not establish parity for this revision. Actual REAPER host and realtime performance acceptance remain separate companion-specific release gates; they do not block a native-only release.
 
 Copy the file to the `Effects` folder in the REAPER resource directory. In
 REAPER, use **Options > Show REAPER resource path in explorer/finder** to find
@@ -19,7 +19,7 @@ rings and endpoint tables) are documented in [the JSFX memory map](JSFX_MEMORY_M
 ## Reproducible validation
 
 Run `VALIDATE_JSFX.bat` for the normal gate or add `-Thorough` for the extended
-matrix. Both gates must pass against the live native reference without changing tests or tolerances. The runtime is pinned to ysfx revision
+matrix. The thorough gate expands the standard matrix. Run it against the final native reference without weakening tests or tolerances. The runtime is pinned to ysfx revision
 `8077347ccf4115567aed81400281dca57acbb0cc`; it is a build/test dependency and is
 not included in the plugin payload. Tests use generated signals and native Core
 output as their reference, without private recordings or named parameter maps.
@@ -32,12 +32,16 @@ and 606 bidirectional slider-sweep cases. The same 27 legacy-session cases also 
 in total. Rates span 8 kHz to 768 kHz. Both absolute sample error and normalized
 RMS error must remain at or below 0.000001; reported latency must match exactly.
 These are numerical regression limits, not a claim of bit identity for every
-possible input or host.
+possible input or host. For before/after cleanup comparisons, the built
+`optilab-jsfx-regression` executable also accepts `--capture FILE` alongside
+`--thorough`. It records output samples and latency in a binary stream. Run the
+same executable and options against both scripts and compare the captures
+byte-for-byte; this establishes exact equality for those fixtures only.
 
 ## Release acceptance
 
-The maintainer reports that all REAPER tests passed before this audit, and the native sound has listening approval across all three modes. This is pre-audit acceptance, not a new test of the JSFX port. Verify the port in REAPER with saved 1.6 projects, keyboard and screen reader, live automation, playback, rendering, realtime CPU/dropouts and changing PDC as described in [the release procedure](../RELEASING.md). Publish the companion only after its separate acceptance checks pass. As in the native adapter, unsupported rates outside 8â€“768 kHz bypass processing and report zero latency.
+Earlier native listening and REAPER acceptance does not establish acceptance of the current port. Verify the port in REAPER with saved 1.6 projects, keyboard and screen reader, live automation, playback, rendering, realtime CPU/dropouts and changing PDC as described in [the release procedure](../RELEASING.md). Publish the companion only after its separate acceptance checks pass. As in the native adapter, unsupported rates outside 8-768 kHz bypass processing and report zero latency.
 
 ## Distribution
 
-The source package includes `Effects/optilab_core.jsfx`; Windows and Mac native binary packages omit it. The integrated Stream coordinator and engine changes are covered by the numerical parity gate; verify REAPER host behavior and realtime CPU before companion publication. Private validation logs and research data are kept outside the distributable source and Windows ZIP.
+The source package includes `Effects/optilab_core.jsfx`; Windows and Mac native binary packages omit it. Run the numerical parity gate against the integrated Stream coordinator and engine changes; verify REAPER host behavior and realtime CPU before companion publication. Private validation logs and research data are kept outside the distributable source and Windows ZIP.

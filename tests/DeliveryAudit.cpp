@@ -52,7 +52,9 @@ void audit(const std::string& input, const std::string& output, int mode, double
          "first_min_gain,second_min_gain,delivery_min_gain,style,depth,horizon,hybrid_lookahead,hybrid_release\n";
     auto val = [&](const char* key) {
         auto it = values.find(key);
-        return it == values.end() ? -999.0 : it->second;
+        if (it == values.end() || !std::isfinite(it->second))
+            throw std::runtime_error(std::string("Missing or invalid delivery metric: ") + key);
+        return it->second;
     };
     f << wav.sampleRate << ',' << mode << ',' << adapt << ',' << latency << ',' << peak << ','
       << std::sqrt(power / wav.samples.size()) << ',' << m.frames << ',' << m.acceptedFrames << ','

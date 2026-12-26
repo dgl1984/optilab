@@ -1,41 +1,36 @@
 # Changelog
 
-## 1.7.0
+## 2.0.0
 
-While I've been pleased with what previous versions of Core were capable of, some regressions that escaped my attention caused the processor to gradually stray from my original design.
+December 26 native performance optimization: substantially reduced CPU use while retaining the established tuning, controls and saved states. Thanks to Gianluca for his profiling and optimization work.
 
-One particularly significant mistake on my part resulted in adaptive bass restoration gradually being reduced as other forms of processing were introduced. Auto-Adapt was never intended to be a crossfade between one type of processing and another, but rather a way of progressively introducing more processing, with each stage working in conjunction with the others.
+December 21 Windows rebuild. Native Smooth Limiter skips neutral six-band processing in the public recipe. Input Drive automation reuses the current recipe while mode and Auto-Adapt stay fixed. Tuning, parameter IDs and saved settings are unchanged.
 
-Version 1.7 returns to that philosophy while building upon many of the improvements introduced along the way.
+This is the next major version after 1.6. Core returns to its original Auto-Adapt design: stages progressively work together instead of replacing one kind of processing with another. Earlier regressions had gradually reduced adaptive bass restoration as other stages became more active.
+
+The three controls remain, but the processing has changed substantially. Existing settings are starting points, not a promise of the same sound or latency. Back up projects and presets, keep 1.6 available, and recheck levels and monitoring delay before replacing it. Podcast / Talk Radio is no longer designed around the original minimum-latency approach.
 
 ### Stream polish
 
-- Improved automatic leveling, with a smoother progression from light processing to a fuller broadcast sound.
-- Restored and improved adaptive bass processing, with better control of low-frequency peaks and less excessive deep-bass boost on speech.
-- Cleaner sustained vocals and speech at higher processing intensities, while preserving percussion impact.
-- Better handling of bright or harsh recordings without sacrificing clarity.
-- Greater consistency across music, speech and mixed programming.
+- More gradual introduction of automatic leveling and multiband control; at 0% the aim is to preserve the loudness of mastered material, not to bypass processing.
+- Restored adaptive bass, with coordinated low-band leveling and peak control, low-frequency protection and program-dependent tonal balancing.
+- Airwindows PurestDrive rounds peaks after automatic leveling as Auto-Adapt increases. Gain recovery and peak shaping respond to the program.
+- Less final-limiter drive at moderate settings; stronger broadcast intensity remains available toward the upper end. Maximum settings can still trade transparency for loudness.
 
 ### Podcast / Talk Radio
 
-Formerly known as Podcast Leveler, this mode has been extensively reworked.
-
-- Improved leveling of speakers and recordings with widely varying volumes.
-- A fuller, warmer sound at higher Auto-Adapt settings.
-- Improved clarity and presence that adapts to the incoming audio.
-- A wider range of sounds, from natural speech to a more pronounced broadcast presentation.
+Formerly Podcast Leveler. The revised mode emphasizes consistent speech levels, controlled bass and lower midrange, adaptive presence, and gate recovery between phrases. It has a more deliberate broadcast character and uses lookahead. The same percentage need not produce the same amount of control as in 1.6.
 
 ### Smooth Limiter
 
-- Improved peak control while preserving musical detail and dynamics.
-- Better handling of demanding bass and percussion.
-- A wider range of limiting, from gentle mastering to more aggressive processing.
+Revised transient and musical peak control, with shared final delivery protection. Input Drive remains the way to push the limiter; Auto-Adapt changes its behavior without adding automatic loudness makeup.
 
-### General improvements
+### General
 
-- Redesigned final output processing for cleaner results, particularly when Core is driven hard.
-- Processing efficiency and stability improvements.
-- Updated the REAPER JSFX version with the processing improvements introduced in 1.7.
+- All three modes share reconstruction-aware final peak protection. Later resampling or encoding can still create higher peaks.
+- More efficient processing and improvements to state handling and parameter updates.
+- Updated REAPER JSFX companion; native builds and the companion have separate release checks.
+- Retained the three-control interface, host identities, parameter IDs and accessibility behavior. Compatibility with older pre-1.5 CLAP projects remains subject to the [CLAP upgrade note](#clap-upgrade-note).
 
 ### Development and acknowledgments
 
@@ -43,7 +38,9 @@ A considerable amount of my time has gone into designing, researching, testing a
 
 AI models have played a substantial role in writing the code, developing engineering solutions, analyzing results and auditing the implementation. Many of the ideas in Core have come from working collaboratively with these models, while others originated independently from either side. In many cases, the models have found more efficient ways of achieving what I set out to accomplish.
 
-I'd also like to acknowledge Victor's contributions to macOS support and accessibility. All of his work in these areas has been preserved throughout this redevelopment. Providing the widest possible compatibility across operating systems and screen readers remains a priority for me.
+I'd also like to acknowledge Victor's contributions to macOS support and accessibility. His macOS build and accessibility work remains the foundation of this release. Providing broad compatibility across operating systems and screen readers remains a priority for me.
+
+Special thanks to Chris Johnson of Airwindows for his MIT-licensed PurestDrive algorithm, used in Stream polish.
 
 The user guide contains a more detailed explanation of the human and AI contributions to OptiLab Core.
 

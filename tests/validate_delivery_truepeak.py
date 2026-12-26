@@ -72,10 +72,14 @@ def make_signal(rate: int) -> np.ndarray:
 
 
 def reconstructed_peak_db(x: np.ndarray, rate: int) -> tuple[float,int]:
+    if x.ndim != 2 or x.shape[0] == 0 or x.shape[1] == 0 or not np.isfinite(x).all():
+        raise ValueError("Invalid or non-finite audio in true-peak test")
     factor = 16 if rate <= 96000 else (8 if rate <= 192000 else 4)
     peak = 0.0
     for ch in range(x.shape[1]):
         y = resample_poly(x[:,ch], factor, 1, window=('kaiser', 10.5))
+        if not np.isfinite(y).all():
+            raise ValueError("Non-finite reconstructed audio in true-peak test")
         peak = max(peak, float(np.max(np.abs(y))))
     return 20.0 * math.log10(max(peak, 1e-15)), factor
 

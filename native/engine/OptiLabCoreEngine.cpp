@@ -5,12 +5,298 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
+
+#if defined(_M_X64) && defined(_MSC_VER)
+#include <immintrin.h>
+#include <intrin.h>
+#define OPTILAB_DELIVERY_X64_MSVC 1
+#elif defined(__x86_64__) || defined(__SSE2__)
+#include <emmintrin.h>
+#define OPTILAB_DELIVERY_SSE2 1
+#endif
 
 namespace {
 constexpr double pi = 3.14159265358979323846264338327950288;
 constexpr double tiny = 0.000001;
+
+// Inline table-driven exp(x) using a 64-entry 2^(j/64) table and degree-5
+// polynomial with exact Cody-Waite reduction (|r| <= ln(2)/128). Namespace
+// scope constexpr table avoids per-call C++11 magic-static guard checks.
+alignas(32) constexpr std::array<double, 64> kExpTbl{{
+    1.00000000000000000000e+00, 1.01088928605170047526e+00, 1.02189714865411662714e+00, 1.03302487902122841490e+00,
+    1.04427378242741375480e+00, 1.05564517836055715705e+00, 1.06714040067682369717e+00, 1.07876079775711986031e+00,
+    1.09050773266525768967e+00, 1.10238258330784089090e+00, 1.11438674259589243221e+00, 1.12652161860824184814e+00,
+    1.13878863475669156458e+00, 1.15118922995298267331e+00, 1.16372485877757747552e+00, 1.17639699165028122074e+00,
+    1.18920711500272102690e+00, 1.20215673145270307565e+00, 1.21524735998046895524e+00, 1.22848053610687002468e+00,
+    1.24185781207348400201e+00, 1.25538075702469109629e+00, 1.26905095719173321989e+00, 1.28287001607877826359e+00,
+    1.29683955465100964055e+00, 1.31096121152476441374e+00, 1.32523664315974132322e+00, 1.33966752405330291609e+00,
+    1.35425554693689265129e+00, 1.36900242297459073804e+00, 1.38390988196383202258e+00, 1.39897967253831123635e+00,
+    1.41421356237309492343e+00, 1.42961333839197002327e+00, 1.44518080697704665027e+00, 1.46091779418064682261e+00,
+    1.47682614593949934623e+00, 1.49290772829126483501e+00, 1.50916442759342284141e+00, 1.52559815074453819506e+00,
+    1.54221082540794074411e+00, 1.55900440023783692922e+00, 1.57598084510788649659e+00, 1.59314215134226677684e+00,
+    1.61049033194925428347e+00, 1.62802742185734783398e+00, 1.64575547815396494578e+00, 1.66367658032673659818e+00,
+    1.68179283050742900407e+00, 1.70010635371852347753e+00, 1.71861929812247793414e+00, 1.73733383527370621735e+00,
+    1.75625216037329945351e+00, 1.77537649252652118825e+00, 1.79470907500310716820e+00, 1.81425217550039863390e+00,
+    1.83400808640934243066e+00, 1.85397912508338547077e+00, 1.87416763411029996256e+00, 1.89457598158696560731e+00,
+    1.91520656139714717803e+00, 1.93606179349229434727e+00, 1.95714412417540040146e+00, 1.97845602638795092787e+00
+}};
+
+inline double fastExpTbl(double x) noexcept {
+    if (!(x > -708.0)) return (x == x) ? 0.0 : x;
+    if (x > 709.0) return std::exp(x);
+    constexpr int N = 64;
+    constexpr double invStep = static_cast<double>(N) / 0.693147180559945309417232121458176568;
+    constexpr double stepHi  = 1.08304237946867942810e-02;
+    constexpr double stepLo  = 9.01562350816287327859e-10;
+    const double kf = std::floor(x * invStep + 0.5);
+    const std::int64_t k = static_cast<std::int64_t>(kf);
+    const double r = (x - kf * stepHi) - kf * stepLo;
+    const double r2 = r * r;
+    const double p = (1.0 + r) + r2 * (0.5 + r * (1.0 / 6.0) + r2 * (1.0 / 24.0 + r * (1.0 / 120.0)));
+    const std::int64_t j = k & (N - 1);
+    const std::int64_t e = k >> 6;
+    const std::uint64_t ebits = static_cast<std::uint64_t>(e + 1023) << 52;
+    double scale;
+    std::memcpy(&scale, &ebits, sizeof(scale));
+    return p * (kExpTbl[static_cast<std::size_t>(j)] * scale);
+}
+
+// Inline Estrin-evaluated polynomial for sin(x) on [-pi/2, pi/2].
+// Max absolute error: 4.44e-16 (binary64 precision), zero CRT calls/spills.
+inline double fastSinHalfPi(double x) noexcept {
+    const double x2 = x * x;
+    const double x4 = x2 * x2;
+    const double x8 = x4 * x4;
+    const double a0 = 1.0 + x2 * (-1.0 / 6.0);
+    const double a1 = (1.0 / 120.0) + x2 * (-1.0 / 5040.0);
+    const double a2 = (1.0 / 362880.0) + x2 * (-1.0 / 39916800.0);
+    const double a3 = (1.0 / 6227020800.0) + x2 * (-1.0 / 1307674368000.0);
+    const double a4 = (1.0 / 355687428096000.0) + x2 * (-1.0 / 121645100408832000.0);
+    const double b0 = a0 + x4 * a1;
+    const double b1 = a2 + x4 * a3;
+    return x * ((b0 + x8 * b1) + (x8 * x8) * a4);
+}
+
+// Blackman-windowed sinc interpolator (129 taps x 16 phases). Invariant across
+// modes, sample rates and parameter changes, so share one 32-byte-aligned table
+// across all engine instances.
+constexpr int kDeliveryTaps = 129;
+constexpr int kDeliveryPhases = 16;
+constexpr int kDeliveryDelay = 64;
+constexpr int kDeliveryMainHalf = 12;
+constexpr int kDeliveryMainStart = kDeliveryDelay - kDeliveryMainHalf;
+constexpr int kDeliveryMainEnd = kDeliveryDelay + kDeliveryMainHalf + 1;
+
+struct alignas(32) DeliveryTables {
+    alignas(32) std::array<double, kDeliveryTaps * kDeliveryPhases> coeff{};
+    alignas(32) std::array<double, kDeliveryPhases> tailL1{};
+    double maxPhaseL1 = 1.0;
+};
+
+const DeliveryTables& deliveryTables() noexcept {
+    static const DeliveryTables tables = [] {
+        DeliveryTables t;
+        for (int phase = 0; phase < kDeliveryPhases; ++phase) {
+            const double frac = static_cast<double>(phase)
+                / static_cast<double>(kDeliveryPhases);
+            double sum = 0.0;
+            for (int tap = 0; tap < kDeliveryTaps; ++tap) {
+                const double n = static_cast<double>(tap - kDeliveryDelay) + frac;
+                const double sinc = std::abs(n) < 1.0e-12
+                    ? 1.0 : std::sin(pi * n) / (pi * n);
+                const double w = 0.42
+                    - 0.5 * std::cos(2.0 * pi * static_cast<double>(tap)
+                        / static_cast<double>(kDeliveryTaps - 1))
+                    + 0.08 * std::cos(4.0 * pi * static_cast<double>(tap)
+                        / static_cast<double>(kDeliveryTaps - 1));
+                const double c = sinc * w;
+                t.coeff[static_cast<std::size_t>(
+                    tap * kDeliveryPhases + phase)] = c;
+                sum += c;
+            }
+            if (std::abs(sum) > 1.0e-12) {
+                for (int tap = 0; tap < kDeliveryTaps; ++tap) {
+                    t.coeff[static_cast<std::size_t>(
+                        tap * kDeliveryPhases + phase)] /= sum;
+                }
+            }
+        }
+        double bound = 0.0;
+        for (int phase = 0; phase < kDeliveryPhases; ++phase) {
+            double fullL1 = 0.0;
+            double tail = 0.0;
+            for (int tap = 0; tap < kDeliveryTaps; ++tap) {
+                const double ac = std::abs(t.coeff[static_cast<std::size_t>(
+                    tap * kDeliveryPhases + phase)]);
+                fullL1 += ac;
+                if (tap < kDeliveryMainStart || tap >= kDeliveryMainEnd) tail += ac;
+            }
+            t.tailL1[static_cast<std::size_t>(phase)] = tail;
+            bound = std::max(bound, fullL1);
+        }
+        t.maxPhaseL1 = std::max(1.0, bound);
+        return t;
+    }();
+    return tables;
+}
+
+#if defined(OPTILAB_DELIVERY_X64_MSVC)
+bool cpuHasAvx2() noexcept {
+    static const bool supported = [] {
+        int info[4]{};
+        __cpuid(info, 0);
+        if (info[0] < 7) return false;
+        __cpuid(info, 1);
+        // Require OSXSAVE (27) and AVX (28), then check OS YMM state enabled.
+        if ((info[2] & ((1 << 27) | (1 << 28))) != ((1 << 27) | (1 << 28))) return false;
+        if ((_xgetbv(0) & 0x6ULL) != 0x6ULL) return false;
+        __cpuidex(info, 7, 0);
+        return (info[1] & (1 << 5)) != 0;
+    }();
+    return supported;
+}
+
+// Returns 0.0 when the exact triangle-inequality upper bound proves no phase
+// can exceed safeTarget (so required gain is identically 1.0). Otherwise
+// evaluates all 129 taps in ascending order with exact IEEE-754 double math.
+__declspec(noinline) double deliveryPeakAvx2(
+    const double* historyL,
+    const double* historyR,
+    double windowMax,
+    double safeTarget,
+    const DeliveryTables& tables) noexcept {
+    const __m256d signMask = _mm256_castsi256_pd(_mm256_set1_epi64x(0x7fffffffffffffffLL));
+    const double* coeff = tables.coeff.data();
+    const double* tail = tables.tailL1.data();
+
+    if (std::isfinite(windowMax)) {
+        __m256d sL0 = _mm256_setzero_pd(), sL1 = _mm256_setzero_pd();
+        __m256d sL2 = _mm256_setzero_pd(), sL3 = _mm256_setzero_pd();
+        __m256d sR0 = _mm256_setzero_pd(), sR1 = _mm256_setzero_pd();
+        __m256d sR2 = _mm256_setzero_pd(), sR3 = _mm256_setzero_pd();
+        const double* c = coeff + kDeliveryMainStart * kDeliveryPhases;
+        for (int tap = kDeliveryMainStart; tap < kDeliveryMainEnd; ++tap) {
+            const __m256d l = _mm256_set1_pd(historyL[tap]);
+            const __m256d r = _mm256_set1_pd(historyR[tap]);
+            const __m256d c0 = _mm256_load_pd(c + 0);
+            const __m256d c1 = _mm256_load_pd(c + 4);
+            const __m256d c2 = _mm256_load_pd(c + 8);
+            const __m256d c3 = _mm256_load_pd(c + 12);
+            sL0 = _mm256_add_pd(sL0, _mm256_mul_pd(l, c0)); sR0 = _mm256_add_pd(sR0, _mm256_mul_pd(r, c0));
+            sL1 = _mm256_add_pd(sL1, _mm256_mul_pd(l, c1)); sR1 = _mm256_add_pd(sR1, _mm256_mul_pd(r, c1));
+            sL2 = _mm256_add_pd(sL2, _mm256_mul_pd(l, c2)); sR2 = _mm256_add_pd(sR2, _mm256_mul_pd(r, c2));
+            sL3 = _mm256_add_pd(sL3, _mm256_mul_pd(l, c3)); sR3 = _mm256_add_pd(sR3, _mm256_mul_pd(r, c3));
+            c += kDeliveryPhases;
+        }
+        const __m256d wv = _mm256_set1_pd(windowMax);
+        const __m256d st = _mm256_set1_pd(safeTarget);
+        const __m256d ub0 = _mm256_add_pd(_mm256_max_pd(_mm256_and_pd(sL0, signMask), _mm256_and_pd(sR0, signMask)),
+                                          _mm256_mul_pd(wv, _mm256_load_pd(tail + 0)));
+        const __m256d ub1 = _mm256_add_pd(_mm256_max_pd(_mm256_and_pd(sL1, signMask), _mm256_and_pd(sR1, signMask)),
+                                          _mm256_mul_pd(wv, _mm256_load_pd(tail + 4)));
+        const __m256d ub2 = _mm256_add_pd(_mm256_max_pd(_mm256_and_pd(sL2, signMask), _mm256_and_pd(sR2, signMask)),
+                                          _mm256_mul_pd(wv, _mm256_load_pd(tail + 8)));
+        const __m256d ub3 = _mm256_add_pd(_mm256_max_pd(_mm256_and_pd(sL3, signMask), _mm256_and_pd(sR3, signMask)),
+                                          _mm256_mul_pd(wv, _mm256_load_pd(tail + 12)));
+        const __m256d ubMax = _mm256_max_pd(_mm256_max_pd(ub0, ub1), _mm256_max_pd(ub2, ub3));
+        // If ubMax has NaN, CMP_LE returns 0 mask, forcing full evaluation.
+        if (_mm256_movemask_pd(_mm256_cmp_pd(ubMax, st, _CMP_LE_OQ)) == 0xF) {
+            return 0.0;
+        }
+    }
+
+    __m256d sL0 = _mm256_setzero_pd(), sL1 = _mm256_setzero_pd();
+    __m256d sL2 = _mm256_setzero_pd(), sL3 = _mm256_setzero_pd();
+    __m256d sR0 = _mm256_setzero_pd(), sR1 = _mm256_setzero_pd();
+    __m256d sR2 = _mm256_setzero_pd(), sR3 = _mm256_setzero_pd();
+    const double* c = coeff;
+    for (int tap = 0; tap < kDeliveryTaps; ++tap) {
+        const __m256d l = _mm256_set1_pd(historyL[tap]);
+        const __m256d r = _mm256_set1_pd(historyR[tap]);
+        const __m256d c0 = _mm256_load_pd(c + 0);
+        const __m256d c1 = _mm256_load_pd(c + 4);
+        const __m256d c2 = _mm256_load_pd(c + 8);
+        const __m256d c3 = _mm256_load_pd(c + 12);
+        sL0 = _mm256_add_pd(sL0, _mm256_mul_pd(l, c0)); sR0 = _mm256_add_pd(sR0, _mm256_mul_pd(r, c0));
+        sL1 = _mm256_add_pd(sL1, _mm256_mul_pd(l, c1)); sR1 = _mm256_add_pd(sR1, _mm256_mul_pd(r, c1));
+        sL2 = _mm256_add_pd(sL2, _mm256_mul_pd(l, c2)); sR2 = _mm256_add_pd(sR2, _mm256_mul_pd(r, c2));
+        sL3 = _mm256_add_pd(sL3, _mm256_mul_pd(l, c3)); sR3 = _mm256_add_pd(sR3, _mm256_mul_pd(r, c3));
+        c += kDeliveryPhases;
+    }
+    __m256d mx = _mm256_max_pd(_mm256_and_pd(sL0, signMask), _mm256_and_pd(sR0, signMask));
+    mx = _mm256_max_pd(mx, _mm256_max_pd(_mm256_and_pd(sL1, signMask), _mm256_and_pd(sR1, signMask)));
+    mx = _mm256_max_pd(mx, _mm256_max_pd(_mm256_and_pd(sL2, signMask), _mm256_and_pd(sR2, signMask)));
+    mx = _mm256_max_pd(mx, _mm256_max_pd(_mm256_and_pd(sL3, signMask), _mm256_and_pd(sR3, signMask)));
+    alignas(32) double out[4];
+    _mm256_store_pd(out, mx);
+    return std::max(std::max(out[0], out[1]), std::max(out[2], out[3]));
+}
+#endif
+
+#if defined(OPTILAB_DELIVERY_X64_MSVC) || defined(OPTILAB_DELIVERY_SSE2)
+double deliveryPeakSse2(
+    const double* historyL,
+    const double* historyR,
+    double windowMax,
+    double safeTarget,
+    const DeliveryTables& tables) noexcept {
+    const __m128d signMask = _mm_castsi128_pd(_mm_set1_epi64x(0x7fffffffffffffffLL));
+    const double* coeff = tables.coeff.data();
+    const double* tail = tables.tailL1.data();
+
+    if (std::isfinite(windowMax)) {
+        __m128d sL[8], sR[8];
+        for (int i = 0; i < 8; ++i) { sL[i] = _mm_setzero_pd(); sR[i] = _mm_setzero_pd(); }
+        const double* c = coeff + kDeliveryMainStart * kDeliveryPhases;
+        for (int tap = kDeliveryMainStart; tap < kDeliveryMainEnd; ++tap) {
+            const __m128d l = _mm_set1_pd(historyL[tap]);
+            const __m128d r = _mm_set1_pd(historyR[tap]);
+            for (int i = 0; i < 8; ++i) {
+                const __m128d cv = _mm_load_pd(c + i * 2);
+                sL[i] = _mm_add_pd(sL[i], _mm_mul_pd(l, cv));
+                sR[i] = _mm_add_pd(sR[i], _mm_mul_pd(r, cv));
+            }
+            c += kDeliveryPhases;
+        }
+        const __m128d wv = _mm_set1_pd(windowMax);
+        const __m128d st = _mm_set1_pd(safeTarget);
+        __m128d ubMax = _mm_setzero_pd();
+        for (int i = 0; i < 8; ++i) {
+            const __m128d m = _mm_max_pd(_mm_and_pd(sL[i], signMask), _mm_and_pd(sR[i], signMask));
+            const __m128d ub = _mm_add_pd(m, _mm_mul_pd(wv, _mm_load_pd(tail + i * 2)));
+            ubMax = _mm_max_pd(ubMax, ub);
+        }
+        if (_mm_movemask_pd(_mm_cmple_pd(ubMax, st)) == 0x3) {
+            return 0.0;
+        }
+    }
+
+    __m128d sL[8], sR[8];
+    for (int i = 0; i < 8; ++i) { sL[i] = _mm_setzero_pd(); sR[i] = _mm_setzero_pd(); }
+    const double* c = coeff;
+    for (int tap = 0; tap < kDeliveryTaps; ++tap) {
+        const __m128d l = _mm_set1_pd(historyL[tap]);
+        const __m128d r = _mm_set1_pd(historyR[tap]);
+        for (int i = 0; i < 8; ++i) {
+            const __m128d cv = _mm_load_pd(c + i * 2);
+            sL[i] = _mm_add_pd(sL[i], _mm_mul_pd(l, cv));
+            sR[i] = _mm_add_pd(sR[i], _mm_mul_pd(r, cv));
+        }
+        c += kDeliveryPhases;
+    }
+    __m128d mx = _mm_max_pd(_mm_and_pd(sL[0], signMask), _mm_and_pd(sR[0], signMask));
+    for (int i = 1; i < 8; ++i) {
+        mx = _mm_max_pd(mx, _mm_max_pd(_mm_and_pd(sL[i], signMask), _mm_and_pd(sR[i], signMask)));
+    }
+    alignas(16) double out[2];
+    _mm_store_pd(out, mx);
+    return std::max(out[0], out[1]);
+}
+#endif
 
 // Full-Shape band recovery in dB for the coherent steep Density crossovers.
 // These are crossover-domain calibration targets, not a post-Density EQ.
@@ -95,17 +381,17 @@ double OptiLabCoreEngine::PeakEnv::set(double value) {
     return e;
 }
 
-double OptiLabCoreEngine::GainCell::bandLimitPd(double det, double thresh, double attack, double relBase, double relSlow, double pdAmt) {
+double OptiLabCoreEngine::GainCell::bandLimitPd(double det, double thresh, double invThresh25, double attack, double relBase, double relSlow, double pdAmt) {
     if (gain <= 0.0) {
         gain = 1.0;
     }
-    double depth = OptiLabCoreEngine::clamp((env - thresh) / std::max(thresh * 2.5, tiny), 0.0, 1.0);
+    double depth = OptiLabCoreEngine::clamp((env - thresh) * invThresh25, 0.0, 1.0);
     double relNow = relBase * (1.0 - pdAmt * depth) + relSlow * (pdAmt * depth);
     env = det > env ? det + attack * (env - det) : det + relNow * (env - det);
     env = std::max(env, tiny);
     double targetGain = env > thresh ? thresh / env : 1.0;
     targetGain = OptiLabCoreEngine::clamp(targetGain, 0.10, 1.0);
-    depth = OptiLabCoreEngine::clamp((1.0 - gain) / 0.75, 0.0, 1.0);
+    depth = OptiLabCoreEngine::clamp((1.0 - gain) * (1.0 / 0.75), 0.0, 1.0);
     relNow = relBase * (1.0 - pdAmt * depth) + relSlow * (pdAmt * depth);
     gain = targetGain < gain ? targetGain + attack * (gain - targetGain) : targetGain + relNow * (gain - targetGain);
     return gain;
@@ -113,23 +399,33 @@ double OptiLabCoreEngine::GainCell::bandLimitPd(double det, double thresh, doubl
 
 double OptiLabCoreEngine::GainCell::bandLimitPdSoft(double det, double thresh, double attack, double relBase, double relSlow,
                                               double pdAmt, double ratio, double knee, double minGain) {
+    return bandLimitPdSoftExp(det, thresh,
+                              1.0 / std::max(thresh, tiny),
+                              1.0 / std::max(thresh * 2.5, tiny),
+                              attack, relBase, relSlow, pdAmt,
+                              (1.0 / std::max(ratio, 1.01)) - 1.0, knee, minGain);
+}
+
+double OptiLabCoreEngine::GainCell::bandLimitPdSoftExp(double det, double thresh, double invThresh, double invThresh25, double attack, double relBase, double relSlow,
+                                                 double pdAmt, double exponent, double knee, double minGain) {
     if (gain <= 0.0) {
         gain = 1.0;
     }
-    double depth = OptiLabCoreEngine::clamp((env - thresh) / std::max(thresh * 2.5, tiny), 0.0, 1.0);
+    double depth = OptiLabCoreEngine::clamp((env - thresh) * invThresh25, 0.0, 1.0);
     double relNow = relBase * (1.0 - pdAmt * depth) + relSlow * (pdAmt * depth);
     env = det > env ? det + attack * (env - det) : det + relNow * (env - det);
     env = std::max(env, tiny);
 
-    const double over = env / std::max(thresh, tiny);
+    const double over = env * invThresh;
     double targetGain = 1.0;
     if (over > 1.0) {
-        const double soft = OptiLabCoreEngine::clamp((over - 1.0) / std::max((over - 1.0) + knee, tiny), 0.0, 1.0);
-        const double compressed = std::pow(over, (1.0 / std::max(ratio, 1.01)) - 1.0);
+        const double overMinus = over - 1.0;
+        const double soft = OptiLabCoreEngine::clamp(overMinus / std::max(overMinus + knee, tiny), 0.0, 1.0);
+        const double compressed = fastExpTbl(exponent * std::log(over));
         targetGain = 1.0 - soft * (1.0 - compressed);
     }
     targetGain = OptiLabCoreEngine::clamp(targetGain, minGain, 1.0);
-    depth = OptiLabCoreEngine::clamp((1.0 - gain) / 0.75, 0.0, 1.0);
+    depth = OptiLabCoreEngine::clamp((1.0 - gain) * (1.0 / 0.75), 0.0, 1.0);
     relNow = relBase * (1.0 - pdAmt * depth) + relSlow * (pdAmt * depth);
     gain = targetGain < gain ? targetGain + attack * (gain - targetGain) : targetGain + relNow * (gain - targetGain);
     return gain;
@@ -164,8 +460,11 @@ double OptiLabCoreEngine::EventCell::run(
         gain = 1.0;
         return gain;
     }
-    double instantDb = OptiLabCoreEngine::linToDb(std::max(det, 0.000000000001)) - threshDb;
-    instantDb = std::max(instantDb, 0.0);
+    // Below quietThreshold, linToDb(det) - threshDb is guaranteed <= 0.
+    // Skipping log() when det < quietThreshold is exact even while decaying.
+    double instantDb = det < quietThreshold
+        ? 0.0
+        : std::max(OptiLabCoreEngine::linToDb(std::max(det, 0.000000000001)) - threshDb, 0.0);
     // This is the exact steady-state result of the release and gain equations.
     // It is common for several bands at once and removes two exponentials per
     // inactive band without changing state or output.
@@ -180,7 +479,7 @@ double OptiLabCoreEngine::EventCell::run(
         const double release =
             env < 1.2 ? minimumRelease :
             env > 18.0 ? maximumRelease :
-            std::exp(-1.0 / std::max(1.0, sampleRate * releaseSeconds));
+            fastExpTbl(-1.0 / std::max(1.0, sampleRate * releaseSeconds));
         env = instantDb + release * (env - instantDb);
     }
     if (env < 0.00001) {
@@ -193,7 +492,7 @@ double OptiLabCoreEngine::EventCell::run(
         gain = 0.12;
         return gain;
     }
-    gain = OptiLabCoreEngine::clamp(OptiLabCoreEngine::dbToLin(-env), 0.12, 1.0);
+    gain = OptiLabCoreEngine::clamp(fastExpTbl(-env * 0.11512925464970229), 0.12, 1.0);
     return gain;
 }
 
@@ -206,11 +505,21 @@ double OptiLabCoreEngine::SmoothRounder::run(double x, double amt) {
         prevSat = 0.0;
         return 0.0;
     }
-    const double sat = std::sin(OptiLabCoreEngine::clamp(x, -pi * 0.5, pi * 0.5));
+    const double sat = fastSinHalfPi(OptiLabCoreEngine::clamp(x, -pi * 0.5, pi * 0.5));
     const double apply = OptiLabCoreEngine::clamp(std::abs(prevSat + sat) * 0.5 * amt, 0.0, 1.0);
     const double y = x * (1.0 - apply) + sat * apply;
     prevSat = sat;
     return y;
+}
+
+// Airwindows PurestDrive, copyright (c) 2016 Airwindows / Chris Johnson.
+// MIT; see Licenses/AIRWINDOWS_LICENSE.txt. Adapted to Core's per-channel
+// state and existing denormal/output handling; no added drive or makeup.
+double OptiLabCoreEngine::SmoothRounder::runPurestDrive(double x, double amt) {
+    const double sat = std::abs(x) <= pi * 0.5 ? fastSinHalfPi(x) : std::sin(x);
+    const double mix = std::abs(prevSat + sat) * 0.5 * amt;
+    prevSat = sat;
+    return x * (1.0 - mix) + sat * mix;
 }
 
 void OptiLabCoreEngine::SmoothRounder::reset() {
@@ -218,7 +527,12 @@ void OptiLabCoreEngine::SmoothRounder::reset() {
 }
 
 double OptiLabCoreEngine::DcClipper::run(double x, double th, double amt, double kneeMul, double cancelAmt, double a) {
-    const double clipped = OptiLabCoreEngine::softClipKnee(x, th, kneeMul);
+    const double invKnee = 1.0 / std::max(tiny, th * kneeMul);
+    return runPre(x, th, invKnee, amt, cancelAmt, a);
+}
+
+double OptiLabCoreEngine::DcClipper::runPre(double x, double th, double invKnee, double amt, double cancelAmt, double a) {
+    const double clipped = OptiLabCoreEngine::softClipKneeInv(x, th, invKnee);
     double y = clipped;
     if (cancelAmt > 0.0) {
         const double dist = clipped - x;
@@ -331,6 +645,17 @@ void OptiLabCoreEngine::Biquad::setLowShelf(double freq, double slope, double ga
     a2 = bb2 * norm;
     b1 = aa1 * norm;
     b2 = aa2 * norm;
+}
+
+void OptiLabCoreEngine::Biquad::setBandpass(double freq, double q, double sampleRate) {
+    const double w = 2.0 * pi * std::min(freq, sampleRate * 0.45) / sampleRate;
+    const double alpha = std::sin(w) / (2.0 * q);
+    const double norm = 1.0 / (1.0 + alpha);
+    a0 = alpha * norm;
+    a1 = 0.0;
+    a2 = -a0;
+    b1 = -2.0 * std::cos(w) * norm;
+    b2 = (1.0 - alpha) * norm;
 }
 
 void OptiLabCoreEngine::Biquad::copyCoefficientsFrom(const Biquad& source) {
@@ -448,7 +773,18 @@ double OptiLabCoreEngine::softClipKnee(double x, double th, double kneeMul) {
     const double sign = x < 0.0 ? -1.0 : 1.0;
     const double over = ax - th;
     const double knee = std::max(tiny, th * kneeMul);
-    const double y = th + knee * (1.0 - std::exp(-over / knee));
+    const double y = th + knee * (1.0 - fastExpTbl(-over / knee));
+    return sign * y;
+}
+
+double OptiLabCoreEngine::softClipKneeInv(double x, double th, double invKnee) {
+    const double ax = std::abs(x);
+    if (ax <= th) {
+        return x;
+    }
+    const double sign = x < 0.0 ? -1.0 : 1.0;
+    const double over = ax - th;
+    const double y = th + (1.0 - fastExpTbl(-over * invKnee)) / invKnee;
     return sign * y;
 }
 
@@ -464,10 +800,21 @@ double OptiLabCoreEngine::limiterBandClip(double x, double limit, double amount,
         const double knee = limit * (1.0 - 0.70 * soft);
         const double span = std::max(0.000000001, limit - knee);
         if (magnitude > knee) {
-            clipped = sign * (knee + span * (1.0 - std::exp(-(magnitude - knee) / span)));
+            clipped = sign * (knee + span * (1.0 - fastExpTbl(-(magnitude - knee) / span)));
         }
     }
     return x * (1.0 - amount) + clipped * amount;
+}
+
+double OptiLabCoreEngine::limiterBandClipPre(double x, double knee, double invSpan, double amount, double oneMinusAmount) {
+    const double magnitude = std::abs(x);
+    if (magnitude <= knee) {
+        return x;
+    }
+    const double u = (magnitude - knee) * invSpan;
+    const double span = 1.0 / invSpan;
+    const double clipped = (x < 0.0 ? -1.0 : 1.0) * (knee + (u > 37.0 ? span : span * (1.0 - fastExpTbl(-u))));
+    return x * oneMinusAmount + clipped * amount;
 }
 
 double OptiLabCoreEngine::purePeakRound(double x, double th, double amt, double driveMul) {
@@ -480,7 +827,7 @@ double OptiLabCoreEngine::purePeakRound(double x, double th, double amt, double 
     th = std::max(th, tiny);
     const double d = driveMul / th;
     const double lim = pi * 0.5;
-    const double y = std::sin(clamp(x * d, -lim, lim)) / d;
+    const double y = fastSinHalfPi(clamp(x * d, -lim, lim)) / d;
     return x * (1.0 - amt) + y * amt;
 }
 
@@ -552,24 +899,40 @@ void OptiLabCoreEngine::processDelivery(
     deliveryRefR[static_cast<std::size_t>(write)] = referenceRight;
     deliveryControlGain[static_cast<std::size_t>(write)] = controlGain;
 
-    for (int tap = deliveryDetectorTaps - 1; tap > 0; --tap) {
-        deliveryHistL[static_cast<std::size_t>(tap)] =
-            deliveryHistL[static_cast<std::size_t>(tap - 1)];
-        deliveryHistR[static_cast<std::size_t>(tap)] =
-            deliveryHistR[static_cast<std::size_t>(tap - 1)];
-    }
-    deliveryHistL[0] = left;
-    deliveryHistR[0] = right;
+    if (--deliveryHistoryHead < 0) deliveryHistoryHead = deliveryDetectorTaps - 1;
+    double* const historyL = deliveryHistL.data() + deliveryHistoryHead;
+    double* const historyR = deliveryHistR.data() + deliveryHistoryHead;
+    historyL[0] = historyL[deliveryDetectorTaps] = left;
+    historyR[0] = historyR[deliveryDetectorTaps] = right;
     // If every contributing sample is below target / max_phase(sum |h|),
     // no reconstructed phase can request gain reduction. Track that fact
     // with a countdown instead of scanning the history on every frame.
     // Unknown or non-finite values always take the full detector path.
-    if (!(std::abs(left) <= deliveryQuietLimit && std::abs(right) <= deliveryQuietLimit))
+    const double samplePeak = absmax2(left, right);
+    const double dequeVal = std::isfinite(samplePeak)
+        ? samplePeak : std::numeric_limits<double>::infinity();
+    while (deliveryMaxHead != deliveryMaxTail
+        && deliveryMaxClock - deliveryMaxIdx[static_cast<std::size_t>(deliveryMaxHead)]
+            >= static_cast<std::uint64_t>(deliveryDetectorTaps)) {
+        deliveryMaxHead = (deliveryMaxHead + 1) & deliveryMaxDequeMask;
+    }
+    while (deliveryMaxHead != deliveryMaxTail
+        && deliveryMaxVal[static_cast<std::size_t>((deliveryMaxTail - 1) & deliveryMaxDequeMask)]
+            <= dequeVal) {
+        deliveryMaxTail = (deliveryMaxTail - 1) & deliveryMaxDequeMask;
+    }
+    deliveryMaxIdx[static_cast<std::size_t>(deliveryMaxTail)] = deliveryMaxClock;
+    deliveryMaxVal[static_cast<std::size_t>(deliveryMaxTail)] = dequeVal;
+    deliveryMaxTail = (deliveryMaxTail + 1) & deliveryMaxDequeMask;
+    const double windowMax = deliveryMaxVal[static_cast<std::size_t>(deliveryMaxHead)];
+    ++deliveryMaxClock;
+
+    if (!(dequeVal <= deliveryQuietLimit))
         deliveryQuietCountdown = deliveryDetectorTaps;
     else if (deliveryQuietCountdown > 0)
         --deliveryQuietCountdown;
 
-    // Candidate-3 sustained guard. The low-passed detector intentionally
+    // The sustained guard uses a low-passed detector that intentionally
     // follows program foundation rather than individual waveform peaks. Its
     // rolling minimum remembers the most restrictive recent gain request;
     // this prevents release modulation on sustained bass/brass while leaving
@@ -594,49 +957,49 @@ void OptiLabCoreEngine::processDelivery(
         (deliverySustainedTarget - deliverySustainedSmoothed);
     double required = 1.0;
     if (deliveryQuietCountdown != 0) {
-
-#if defined(_M_X64) || defined(__x86_64__)
-    // Accumulate independent phases together, following the coefficient layout.
-    // Each phase retains the original ascending tap order and arithmetic.
-    std::array<double, deliveryDetectorPhases> sumsL{};
-    std::array<double, deliveryDetectorPhases> sumsR{};
-    for (int tap = 0; tap < deliveryDetectorTaps; ++tap) {
-        const double historyL = deliveryHistL[static_cast<std::size_t>(tap)];
-        const double historyR = deliveryHistR[static_cast<std::size_t>(tap)];
-        for (int phase = 0; phase < deliveryDetectorPhases; ++phase) {
-            const auto index = static_cast<std::size_t>(phase);
-            const double coefficient = deliveryCoeff[static_cast<std::size_t>(
-                tap * deliveryDetectorPhases + phase)];
-            sumsL[index] += historyL * coefficient;
-            sumsR[index] += historyR * coefficient;
-        }
-    }
-    double peak = 0.0;
-    for (int phase = 0; phase < deliveryDetectorPhases; ++phase) {
-        const auto index = static_cast<std::size_t>(phase);
-        peak = std::max(peak, absmax2(sumsL[index], sumsR[index]));
-    }
+        const DeliveryTables& tables = deliveryTables();
+#if defined(OPTILAB_DELIVERY_X64_MSVC)
+        const double peak = cpuHasAvx2()
+            ? deliveryPeakAvx2(historyL, historyR, windowMax, deliverySafeTarget, tables)
+            : deliveryPeakSse2(historyL, historyR, windowMax, deliverySafeTarget, tables);
+#elif defined(OPTILAB_DELIVERY_SSE2)
+        const double peak = deliveryPeakSse2(historyL, historyR, windowMax, deliverySafeTarget, tables);
 #else
-    // The phase-major loop benchmarks faster on Win32.
-    double peak = 0.0;
-    for (int phase = 0; phase < deliveryDetectorPhases; ++phase) {
-        double sumL = 0.0;
-        double sumR = 0.0;
-        for (int tap = 0; tap < deliveryDetectorTaps; ++tap) {
-            const double coefficient = deliveryCoeff[static_cast<std::size_t>(
-                tap * deliveryDetectorPhases + phase)];
-            sumL += deliveryHistL[static_cast<std::size_t>(tap)] * coefficient;
-            sumR += deliveryHistR[static_cast<std::size_t>(tap)] * coefficient;
+        // The phase-major loop benchmarks faster on Win32.
+        double peak = 0.0;
+        bool pruned = std::isfinite(windowMax);
+        if (pruned) {
+            for (int phase = 0; phase < deliveryDetectorPhases; ++phase) {
+                double sumL = 0.0, sumR = 0.0;
+                for (int tap = kDeliveryMainStart; tap < kDeliveryMainEnd; ++tap) {
+                    const double coefficient = tables.coeff[static_cast<std::size_t>(
+                        tap * deliveryDetectorPhases + phase)];
+                    sumL += historyL[tap] * coefficient;
+                    sumR += historyR[tap] * coefficient;
+                }
+                const double ub = absmax2(sumL, sumR)
+                    + windowMax * tables.tailL1[static_cast<std::size_t>(phase)];
+                if (!(ub <= deliverySafeTarget)) { pruned = false; break; }
+            }
         }
-        peak = std::max(peak, absmax2(sumL, sumR));
-    }
+        if (!pruned) {
+            for (int phase = 0; phase < deliveryDetectorPhases; ++phase) {
+                double sumL = 0.0;
+                double sumR = 0.0;
+                for (int tap = 0; tap < deliveryDetectorTaps; ++tap) {
+                    const double coefficient = tables.coeff[static_cast<std::size_t>(
+                        tap * deliveryDetectorPhases + phase)];
+                    sumL += historyL[tap] * coefficient;
+                    sumR += historyR[tap] * coefficient;
+                }
+                peak = std::max(peak, absmax2(sumL, sumR));
+            }
+        }
 #endif
-
         required = peak > deliveryTarget
             ? deliveryTarget / std::max(peak, 1.0e-12) : 1.0;
     }
     // Sample demand belongs to the newest frame, not the delayed interpolation center.
-    const double samplePeak = absmax2(left, right);
     deliveryRequired[static_cast<std::size_t>(write)] = samplePeak > deliveryTarget
         ? deliveryTarget / samplePeak : 1.0;
     deliveryEnvelope.update(write, deliveryRequired[static_cast<std::size_t>(write)]);
@@ -648,10 +1011,10 @@ void OptiLabCoreEngine::processDelivery(
 
     int read = write - deliveryLookaheadSamples;
     if (read < 0) read += deliveryBufferLength;
+    const double invAnticipation = deliveryInvAnticipation;
     const double fastTargetGain = deliveryEnvelope.minimum(read, deliveryAnticipationSamples + 1,
-        [&](int ahead) noexcept {
-            const double u = static_cast<double>(ahead)
-                / static_cast<double>(deliveryAnticipationSamples);
+        [invAnticipation](int ahead) noexcept {
+            const double u = static_cast<double>(ahead) * invAnticipation;
             return u * u * (3.0 - 2.0 * u);
         });
     const double targetGain = std::min(fastTargetGain, deliverySustainedSmoothed);
@@ -1222,11 +1585,18 @@ void OptiLabCoreEngine::ensureHybridCapacityForSampleRate() {
 }
 
 void OptiLabCoreEngine::prepare(double newSampleRate) {
+    preparedCoreRecipe_ = false;
     if (!isSampleRateSupported(newSampleRate)) {
         throw std::invalid_argument("Unsupported OptiLab sample rate");
     }
     sampleRate = newSampleRate;
+    densityFeedbackClipper_.prepare(sampleRate);
+    streamGateL.setBandpass(1000.0, 0.35, sampleRate);
+    streamGateR.copyCoefficientsFrom(streamGateL);
     ensureHybridCapacityForSampleRate();
+    // prepare resets the stream; old ring indices may not fit the new capacity.
+    hybridEnergyWrite = hybridEnergyCount = 0;
+    hybridRefEnergySum = hybridDeltaEnergySum = 0.0;
     // Constructor allocates all history storage before realtime processing.
     optilab_research::UnifiedGainPlanner::Settings candidate;
     candidate.sampleRate = sampleRate;
@@ -1243,6 +1613,7 @@ void OptiLabCoreEngine::prepare(double newSampleRate) {
 }
 
 void OptiLabCoreEngine::setParameters(const Parameters& newParameters) {
+    preparedCoreRecipe_ = false;
     for (const auto& item : newParameters.overrides) {
         if (!isParameterSupported(item.first)) {
             throw std::invalid_argument("Unknown Core engine parameter: " + item.first);
@@ -1278,17 +1649,25 @@ void OptiLabCoreEngine::setParameters(const Parameters& newParameters) {
 }
 
 bool OptiLabCoreEngine::setPreparedParameters(Mode mode, const ParameterValues& values, double drive, int selector) noexcept {
+    return setPreparedParameters(mode, values, drive, selector, params.autoAdaptPct);
+}
+
+bool OptiLabCoreEngine::setPreparedParameters(Mode mode, const ParameterValues& values, double drive, int selector, double autoAdaptPct) noexcept {
     const auto* profile = optilab_parameters::findProfile(mode);
-    if (!profile || selector != optilab_parameters::profileIndex(profile->preset) || !std::isfinite(drive)) return false;
+    if (!profile || selector != optilab_parameters::profileIndex(profile->preset) || !std::isfinite(drive) || !std::isfinite(autoAdaptPct)) return false;
     // Trusted internal recipe interface: reject malformed batches before any mutation.
     for (const auto& [key, value] : values) {
         if (!std::isfinite(value)) return false;
         if (isCoreInternalKey(key) && std::abs(value) > 1.0e6) return false;
     }
+    publicSmoothRecipe_ = false;
+    preparedCoreRecipe_ = true;
     drive = clamp(drive, -18.0, 18.0);
-    bool changed = params.mode != mode;
+    const double nextAutoAdapt = clamp(autoAdaptPct, 0.0, 100.0);
+    bool changed = params.mode != mode || params.autoAdaptPct != nextAutoAdapt;
     params.mode = mode;
     params.inputDriveDb = drive;
+    params.autoAdaptPct = nextAutoAdapt;
     for (auto& [key, value] : params.overrides) {
         const auto it = values.find(key);
         if (it == values.end()) continue;
@@ -1309,6 +1688,7 @@ bool OptiLabCoreEngine::setPreparedParameters(Mode mode, const ParameterValues& 
 }
 
 void OptiLabCoreEngine::setParameterValue(std::string_view key, double value) {
+    preparedCoreRecipe_ = false;
     if (key == "p085"
         || key == "p086"
         || key == "p087") {
@@ -1385,6 +1765,7 @@ bool OptiLabCoreEngine::setParameterValueRealtimeDeferred(
         params.inputDriveDb = value;
     }
     if (existing->second == value) return true;
+    preparedCoreRecipe_ = false;
     existing->second = value;
     realtimeDerivedDirty_ = true;
     return true;
@@ -1417,6 +1798,7 @@ void OptiLabCoreEngine::resetPhaseState() {
 }
 
 void OptiLabCoreEngine::reset() {
+    densityFeedbackClipper_.reset();
     if (experimentalFinal_) experimentalFinal_->reset();
     if (experimentalTonal_) experimentalTonal_->reset();
     experimentalMetrics_ = {};
@@ -1424,6 +1806,8 @@ void OptiLabCoreEngine::reset() {
     agcHGain = 1.0;
     startupActivity = 0.0;
     gateProgEnv = 0.0;
+    streamGateL.reset();
+    streamGateR.reset();
     gateState = 0.0;
     gateClosedMemory = 0.0;
     gateReopenEnv = 0.0;
@@ -1503,8 +1887,8 @@ void OptiLabCoreEngine::reset() {
     for (auto& f : xbR) f.reset();
     for (auto& f : serialXbL) f.reset();
     for (auto& f : serialXbR) f.reset();
-    densityLr4L.reset(); densityLr4R.reset();
-    densityLr8L.reset(); densityLr8R.reset();
+    densityLr4.reset();
+    densityLr8.reset();
     adaptTopAirHpL.reset(); adaptTopAirHpR.reset();
     stereoEnhancer.reset();
     fmPreL.reset(); fmPreR.reset(); fmDeemphL.reset(); fmDeemphR.reset();
@@ -1525,6 +1909,7 @@ void OptiLabCoreEngine::reset() {
     postXt2RoundL.reset(); postXt2RoundR.reset();
     distLpfL.reset(); distLpfR.reset();
     lpf15_1L.reset(); lpf15_1R.reset();
+    podcastTopMix = p080 == 1 ? 1.0 : 0.0;
     lpf15_2L.reset(); lpf15_2R.reset();
     fcsResL.reset(); fcsResR.reset();
 
@@ -1532,7 +1917,9 @@ void OptiLabCoreEngine::reset() {
     deliveryRefL.fill(0.0); deliveryRefR.fill(0.0);
     deliveryRequired.fill(1.0);
     deliveryControlGain.fill(1.0);
-    deliveryHistL.fill(0.0); deliveryHistR.fill(0.0);
+    deliveryHistL.fill(0.0); deliveryHistR.fill(0.0); deliveryHistoryHead = 0;
+    deliveryMaxHead = deliveryMaxTail = 0;
+    deliveryMaxClock = 0;
     deliveryQuietCountdown = deliveryDetectorTaps;
     std::fill(hybridRawL.begin(), hybridRawL.end(), 0.0);
     std::fill(hybridRawR.begin(), hybridRawR.end(), 0.0);
@@ -1543,12 +1930,10 @@ void OptiLabCoreEngine::reset() {
     std::fill(hybridMakeup.begin(), hybridMakeup.end(), 1.0);
     std::fill(hybridRefEnergy.begin(), hybridRefEnergy.end(), 0.0);
     std::fill(hybridDeltaEnergy.begin(), hybridDeltaEnergy.end(), 0.0);
-    for (auto& band : snubL) band.fill(0.0);
-    for (auto& band : snubR) band.fill(0.0);
+    snubBuf.fill({});
     densityRefBufL.fill(0.0); densityRefBufR.fill(0.0);
     masterBufL.fill(0.0); masterBufR.fill(0.0);
     snubWrite = masterWrite = 0;
-    hybridWrite = 0;
 }
 
 void OptiLabCoreEngine::applyModeAndDerivedParameters() {
@@ -1596,11 +1981,14 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     mbCompKeep = 1.0 - mbCompLimiter;
     p069 = clamp(p069, -24.0, 6.0);
     finalThresholdDriveTarget = dbToLin(-p069);
-    postAgcSmoothDriveAmt = clamp(p021, 0.0, 25.0) * 0.01;
+    postAgcSmoothDriveAmt = clamp(p021, 0.0, 25.0) * (params.mode == Mode::StreamPolish ? 0.04 : 0.01);
     postXt2SmoothDriveAmt = clamp(p052, 0.0, 50.0) * 0.01;
-    postAgcSmoothRecoveryGain = dbToLin(2.0 * clamp(p021, 0.0, 25.0) / 25.0);
+    // Stream gain is applied after PurestDrive, never to its input.
+    postAgcSmoothRecoveryGain = params.mode == Mode::StreamPolish ? dbToLin(2.0 * clamp((postAgcSmoothDriveAmt - 0.35) / 0.65, 0.0, 1.0)) : dbToLin(2.0 * clamp(p021, 0.0, 25.0) / 25.0);
+    // Reduce Stream saturation independently of its calibrated output gain.
+    if (params.mode == Mode::StreamPolish) postAgcSmoothDriveAmt *= 1.0 - 0.2 * smoothstep01(params.autoAdaptPct / 25.0);
     postXt2SmoothRecoveryGain = dbToLin(2.0 * clamp(p052, 0.0, 50.0) / 50.0);
-    // Post-protection trim calibrates the level sent to Stereo and Final.
+    // Density output calibration precedes the Stream feedback clipper; other modes retain their original routing.
     densityOutputGain = dbToLin(clamp(p053, -12.0, 12.0));
     mbClipMix = p040 * 0.01;
     dcCancel = p049 * 0.01;
@@ -1650,24 +2038,21 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
         std::floor(sampleRate * effectiveHybridClassificationMs * 0.001 + 0.5));
     hybridLimiterLookaheadSamples = static_cast<int>(
         std::floor(sampleRate * c21 * 0.001 + 0.5));
-    hybridBurdenWindowSamples = std::max(1, static_cast<int>(
+    const int nextBurdenWindowSamples = std::max(1, static_cast<int>(
         std::floor(sampleRate * c28 * 0.001 + 0.5)));
     hybridPeriodMinSamples = std::max(2, static_cast<int>(std::floor(sampleRate * 0.00025 + 0.5)));
     hybridPeriodMaxSamples = std::max(
         hybridPeriodMinSamples + 1,
         static_cast<int>(std::floor(sampleRate * 0.020 + 0.5)));
     assert(hybridClassificationSamples + hybridLimiterLookaheadSamples < hybridHistoryLength);
-    assert(hybridBurdenWindowSamples < static_cast<int>(hybridRefEnergy.size()));
+    assert(nextBurdenWindowSamples < static_cast<int>(hybridRefEnergy.size()));
     assert(hybridPeriodMaxSamples * 3 < hybridHistoryLength);
     hybridLimiterLookaheadSamples = std::min(
         hybridLimiterLookaheadSamples, std::max(0, hybridHistoryLength - hybridClassificationSamples - 1));
-    // Producer Service controls own the tonal limiter's timing. Do not
+    // The recipe controls the tonal limiter's timing. Do not
     // allocate or reconstruct its history during a prepared parameter edit.
     if (experimentalTonal_) experimentalTonal_->configureMusicalTiming(hybridLimiterLookaheadSamples, c16);
-    // Approved 80% Stream anchor: the musical release is decoupled from the
-    // Density threshold drive (c37). Above the anchor the planner's own
-    // release behavior is authoritative; below it the released coupling
-    // fades out with the anchor weight. Podcast and Smooth are untouched.
+    // Fade out the Density-driven musical release as Stream timing authority rises.
     const double streamAnchorWeight = params.mode == Mode::StreamPolish
         ? clamp(c41, 0.0, 1.0) : 0.0;
     streamAnchorWeight_ = streamAnchorWeight;
@@ -1677,11 +2062,34 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
         ? clamp(c37 / 6.0, 0.0, 1.0) * (1.0 - streamAnchorWeight) : 0.0;
     if (experimentalTonal_) experimentalTonal_->setProgramRelease(programReleaseAmount);
     if (experimentalFinal_) experimentalFinal_->setProgramRelease(programReleaseAmount);
+    const bool transparentSmooth = params.mode == Mode::SmoothLimiter || params.mode == Mode::SmoothUpper;
+    if (experimentalTonal_) experimentalTonal_->setTransparentCeiling(transparentSmooth, ceiling);
+    if (experimentalFinal_) experimentalFinal_->setTransparentCeiling(transparentSmooth, ceiling);
     experimentalShaverMinimumGain_ = dbToLin(-clamp(c34, 0.1, 6.0));
-    hybridBurdenWindowSamples = std::min(
-        hybridBurdenWindowSamples, std::max(1, static_cast<int>(hybridRefEnergy.size()) - 1));
+    const int energyCapacity = static_cast<int>(hybridRefEnergy.size());
+    const int nextWindow = std::min(nextBurdenWindowSamples, std::max(1, energyCapacity - 1));
+    if (nextWindow != hybridBurdenWindowSamples) {
+        // History wraps at allocated capacity, independent of the active window.
+        // Rebuild only on an actual window edit; retain the newest valid samples.
+        hybridBurdenWindowSamples = nextWindow;
+        hybridRefEnergySum = hybridDeltaEnergySum = 0.0;
+        const int count = std::min(hybridEnergyCount, nextWindow);
+        int index = hybridEnergyWrite - count;
+        if (index < 0) index += energyCapacity;
+        for (int i = 0; i < count; ++i) {
+            hybridRefEnergySum += hybridRefEnergy[static_cast<std::size_t>(index)];
+            hybridDeltaEnergySum += hybridDeltaEnergy[static_cast<std::size_t>(index)];
+            if (++index == energyCapacity) index = 0;
+        }
+    }
     hybridPeriodMaxSamples = std::min(
         hybridPeriodMaxSamples, std::max(hybridPeriodMinSamples + 1, (hybridHistoryLength - 1) / 3));
+    hybridGuardRejectDb = std::max(c32, c09 + 0.1);
+    // Keep the original logarithmic path at both decision boundaries. The
+    // conservative margin also covers the inverse conversion's rounding.
+    hybridRatioShortcut = c09 > -119.9 && hybridGuardRejectDb < 100.0;
+    hybridAcceptRatioSafe = dbToLin(c09 * 2.0) * (1.0 - 1.0e-8);
+    hybridRejectRatioSafe = dbToLin(hybridGuardRejectDb * 2.0) * (1.0 + 1.0e-8);
     hybridBurdenAttack = std::exp(-1.0 / std::max(1.0, sampleRate * 0.00025));
     hybridBurdenRelease = std::exp(
         -1.0 / std::max(1.0, sampleRate * c28 * 0.001));
@@ -1690,6 +2098,7 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     // Internal headroom for reconstruction estimates; not a guarantee of
     // true-peak compliance after time-varying gain.
     deliveryTarget = ceiling * dbToLin(params.mode == Mode::StreamPolish ? -0.50 : -0.25);
+    deliverySafeTarget = deliveryTarget * 0.999999;
     deliveryLookaheadSamples = static_cast<int>(
         std::floor(sampleRate * 0.00150 + 0.5));
     deliveryLookaheadSamples = std::max(deliveryLookaheadSamples, 2 * deliveryDetectorDelaySamples + 1);
@@ -1697,60 +2106,20 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     deliveryLookaheadSamples = std::min(deliveryLookaheadSamples, deliveryBufferLength - 2);
     deliveryAnticipationSamples = std::max(
         1, deliveryLookaheadSamples - deliveryDetectorDelaySamples);
+    deliveryInvAnticipation = 1.0 / static_cast<double>(deliveryAnticipationSamples);
     deliveryRelease = std::exp(-1.0 / std::max(1.0, sampleRate * 0.020));
 
     const int sustainedDiv1 = sampleRate > 130000.0 ? 32 : (sampleRate > 65000.0 ? 16 : 8);
+    // Parameter edits must not restart the detector's measurement clock.
     deliverySustainedChunkSamples = sustainedDiv1 * 8;
-    deliverySustainedChunkCounter = deliverySustainedChunkSamples;
+    deliverySustainedChunkCounter = std::min(deliverySustainedChunkCounter, deliverySustainedChunkSamples);
     deliverySustainedCoeff = std::min(1.0, 2.0 * pi * 500.0 / sampleRate);
     const int sustainedAttackDelay = std::max(1, static_cast<int>(
         std::ceil(0.00120 * sampleRate / sustainedDiv1)) * sustainedDiv1);
     deliverySustainedSmoothCoeff = std::min(1.0,
         (10.0 / static_cast<double>(sustainedAttackDelay)) / 8.0);
 
-    // Blackman-windowed sinc interpolator (16 phases). The kernel is
-    // invariant across modes, sample rates and parameter changes, so build it
-    // once and copy the cached table instead of repeating transcendental work.
-    static const auto deliveryCoeffTemplate = [] {
-        std::array<double, deliveryDetectorTaps * deliveryDetectorPhases> coeff{};
-        for (int phase = 0; phase < deliveryDetectorPhases; ++phase) {
-            const double frac = static_cast<double>(phase)
-                / static_cast<double>(deliveryDetectorPhases);
-            double sum = 0.0;
-            for (int tap = 0; tap < deliveryDetectorTaps; ++tap) {
-                const double n = static_cast<double>(tap - deliveryDetectorDelaySamples) + frac;
-                const double sinc = std::abs(n) < 1.0e-12
-                    ? 1.0 : std::sin(pi * n) / (pi * n);
-                const double w = 0.42
-                    - 0.5 * std::cos(2.0 * pi * static_cast<double>(tap)
-                        / static_cast<double>(deliveryDetectorTaps - 1))
-                    + 0.08 * std::cos(4.0 * pi * static_cast<double>(tap)
-                        / static_cast<double>(deliveryDetectorTaps - 1));
-                const double c = sinc * w;
-                coeff[static_cast<std::size_t>(
-                    tap * deliveryDetectorPhases + phase)] = c;
-                sum += c;
-            }
-            if (std::abs(sum) > 1.0e-12) {
-                for (int tap = 0; tap < deliveryDetectorTaps; ++tap) {
-                    coeff[static_cast<std::size_t>(
-                        tap * deliveryDetectorPhases + phase)] /= sum;
-                }
-            }
-        }
-        return coeff;
-    }();
-    deliveryCoeff = deliveryCoeffTemplate;
-    static const double maxPhaseL1 = [] {
-        double bound = 0.0;
-        for (int phase = 0; phase < deliveryDetectorPhases; ++phase) {
-            double sum = 0.0;
-            for (int tap = 0; tap < deliveryDetectorTaps; ++tap)
-                sum += std::abs(deliveryCoeffTemplate[static_cast<std::size_t>(tap * deliveryDetectorPhases + phase)]);
-            bound = std::max(bound, sum);
-        }
-        return std::max(1.0, bound);
-    }();
+    const double maxPhaseL1 = deliveryTables().maxPhaseL1;
     // The relative margin is much larger than the rounding bound for 129
     // binary64 products and additions. Never skip a borderline decision.
     const double newQuietLimit = deliveryTarget * 0.999999 / maxPhaseL1;
@@ -1783,6 +2152,8 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
 
     agcMix = p009 * 0.01;
     agcDownMix = agcMix <= 0.50 ? agcMix : 0.50 + (agcMix - 0.50) * 0.40;
+    if (params.mode == Mode::StreamPolish)
+        agcDownMix += (1.0 - agcDownMix) * clamp(c45, 0.0, 1.0);
     xt2Mix = p037 * 0.01;
     adaptiveTopCoupling = p044 * 0.01;
     bassCoupling = p022 * 0.01;
@@ -1806,6 +2177,13 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     agcGainAttack = std::exp(-1.0 / (sampleRate * 0.030));
     agcRelease = std::exp(-1.0 / (sampleRate * (0.080 + p016 * 0.085)));
     agcReleaseSlow = std::exp(-1.0 / (sampleRate * (0.240 + p016 * 0.150)));
+    const bool streamRefinement = params.mode == Mode::StreamPolish;
+    streamAgcRefinementWeight = streamRefinement ? clamp(c44, 0.0, 1.0) : 0.0;
+    streamRecoverySlow = std::exp(-1.0 / (sampleRate * (0.080 + p016 * 0.085) * 5.0));
+    const double densityBassRelief = streamRefinement ? clamp(c43, 0.0, 4.5) : 0.0;
+    eventShaveMix.fill(0.35);
+    eventShaveMix[0] = eventShaveMix[1] = 0.35 * (1.0 - 0.1 * densityBassRelief / 4.5);
+    for (std::size_t i = 0; i < 6; ++i) eventOneMinusShaveMix[i] = 1.0 - eventShaveMix[i];
     // Slow only the low-band attacks as Stream intensity rises (1.2 to
     // 4.8 ms). The upper bands retain their faster peak-control timing.
     const double streamAnchorAttackScale = 1.0 + 3.0 * streamAnchorWeight;
@@ -1836,7 +2214,7 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     gateReopenDecay = std::exp(-1.0 / (sampleRate * std::max(gateReopenSpeedSec * 4.5, 0.120)));
     gateReopenPulseScale = 0.20 + 0.95 * gateReopenStrength;
     gateAgcDriftTarget = dbToLin(-10.0);
-    gateAgcDriftCoeff = std::exp(-1.0 / (sampleRate * 4.5));
+    gateAgcDriftCoeff = std::exp(-1.0 / (sampleRate * (params.mode == Mode::StreamPolish ? 3.0 : params.mode == Mode::PodcastLeveler ? 1.0 : 4.5)));
     upperSnubFastA = 1.0 - std::exp(-1.0 / (sampleRate * 0.00055));
     upperSnubSlowA = 1.0 - std::exp(-1.0 / (sampleRate * 0.018));
     upperSnubDeltaA = 1.0 - std::exp(-1.0 / (sampleRate * 0.0030));
@@ -1864,13 +2242,17 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     shapeServoGainBlock = 1.0 - std::pow(1.0 - shapeServoGainCoefficient, 32.0);
     const double densityCrossoverScale =
         c10 == 100.0 ? 1.0 : c10 * 0.01;
-    const double densityCrossover1Hz = 150.0 * densityCrossoverScale;
+    const double densityCrossover1Hz = params.mode == Mode::PodcastLeveler ? 150.0 : 150.0 * densityCrossoverScale;
     const double densityCrossover2Hz = 420.0 * densityCrossoverScale;
     const double densityCrossover3Hz = 700.0 * densityCrossoverScale;
     const double densityCrossover4Hz = 1600.0 * densityCrossoverScale;
     const double densityCrossover5Hz = 3700.0 * densityCrossoverScale;
     hpf30A = 1.0 - std::exp(-2.0 * pi * c04 / sampleRate);
     agcSplitA = 1.0 - std::exp(-2.0 * pi * c01 / sampleRate);
+    if (params.mode == Mode::StreamPolish) {
+        const double g = std::tan(pi * c01 / sampleRate);
+        agcSplitA = g / (1.0 + g);
+    }
     x1A = 1.0 - std::exp(-2.0 * pi * densityCrossover1Hz / sampleRate);
     x2A = 1.0 - std::exp(-2.0 * pi * densityCrossover2Hz / sampleRate);
     x3A = 1.0 - std::exp(-2.0 * pi * densityCrossover3Hz / sampleRate);
@@ -1880,11 +2262,11 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     agcTarget = dbToLin(c08);
     agcMaxGain = dbToLin(c33);
     agcMinGain = dbToLin(-c12);
-    gateLin = dbToLin(p018);
+    gateLin = dbToLin(p018 - 3.0 * streamAgcRefinementWeight);
     std::array<double, 6> baseThresholdDb{-9.5, -11.5, -13.0, -14.5, -16.5, -18.0};
     // Speech's 25..65% AGC trajectory carries the smooth public Adapt contour.
     podcastContour = params.mode == Mode::PodcastLeveler ? clamp((p009 - 25.0) / 40.0, 0.0, 1.0) : 0.0;
-    podcastLowMakeup = {dbToLin(6.0 * podcastContour), dbToLin(5.0 * podcastContour)};
+    podcastLowMakeup = {dbToLin(6.0 * podcastContour), dbToLin(2.0 * podcastContour)};
     baseThresholdDb[0] -= 4.0 * podcastContour;
     baseThresholdDb[1] -= 3.0 * podcastContour;
     const double limiterDepthUser = clamp(p038 * 0.01, 0.0, 1.0);
@@ -1906,8 +2288,10 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     limiterWorkDb[4] = limiterNaturalDb[4] + (limiterControl5Db - limiterNaturalDb[4]) * shapeHighAmount;
     limiterWorkDb[5] = limiterNaturalDb[5] + (limiterControl6Db - limiterNaturalDb[5]) * shapeHighAmount;
     for (std::size_t i = 0; i < 6; ++i) {
-        limiterWorkDb[i] -= c37 - c38 * (i == 0 ? 1.0 : i == 1 ? 0.5 : 0.0);
+        limiterWorkDb[i] -= c37 - c38 * (i == 0 ? 1.0 : i == 1 ? 0.5 : 0.0) - (i < 2 ? densityBassRelief : 0.0);
         limiterWork[i] = dbToLin(limiterWorkDb[i]);
+        limiterClipKnee[i] = limiterWork[i] * (1.0 - 0.70 * 0.75);
+        limiterClipInvSpan[i] = 1.0 / std::max(0.000000001, limiterWork[i] - limiterClipKnee[i]);
         // Leave a wide numerical guard below the exact threshold so the fast
         // comparison cannot disagree with the logarithmic path at the boundary.
         limiterQuietThreshold[i] = limiterWork[i] * (1.0 - 1.0e-12);
@@ -1924,10 +2308,15 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     compressorThresholdDb[4] = baseThresholdDb[4] - 1.15 * shapeHighAmount;
     compressorThresholdDb[5] = baseThresholdDb[5] - 1.35 * shapeHighAmount;
     for (std::size_t i = 0; i < 6; ++i)
-        compressorThresholdDb[i] -= c37 - c38 * (i == 0 ? 1.0 : i == 1 ? 0.5 : 0.0);
+        compressorThresholdDb[i] -= c37 - c38 * (i == 0 ? 1.0 : i == 1 ? 0.5 : 0.0) - (i < 2 ? densityBassRelief : 0.0);
     b1Thresh = dbToLin(compressorThresholdDb[0]); b2Thresh = dbToLin(compressorThresholdDb[1]);
     b3Thresh = dbToLin(compressorThresholdDb[2]); b4Thresh = dbToLin(compressorThresholdDb[3]);
     b5Thresh = dbToLin(compressorThresholdDb[4]); b6Thresh = dbToLin(compressorThresholdDb[5]);
+    const std::array<double, 6> allCompThresh{b1Thresh, b2Thresh, b3Thresh, b4Thresh, b5Thresh, b6Thresh};
+    for (std::size_t i = 0; i < 6; ++i) {
+        bandInvThresh[i] = 1.0 / std::max(allCompThresh[i], tiny);
+        bandInvThresh25[i] = 1.0 / std::max(allCompThresh[i] * 2.5, tiny);
+    }
     presenceEdgeRecoveryGain = dbToLin(p042 * 0.24 * shapeHighAmount);
     presenceBodyRecoveryGain = dbToLin(p042 * 0.42 * shapeHighAmount);
     brillianceRecoveryGain = dbToLin(p043 * 0.50 * shapeHighAmount);
@@ -1942,6 +2331,13 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     shaverAcceptanceLimit_ = c11 * 0.01 * (1.0 - 0.75 * smoothstep01(earlyShaverDeficit / 1.5));
     const double mbRef = ceiling * 0.985;
     mbWorkRef = mbRef / std::max(clipDriveMb * densityClipDrive, 0.25);
+    dcClipThresh = {mbWorkRef * 0.56, mbWorkRef * 0.48, mbWorkRef * 0.40, mbWorkRef * 0.32};
+    const std::array<double, 4> dcKneeMul{0.42, 0.36, 0.30, 0.24};
+    dcClipMix = {mbClipMix * 0.55, mbClipMix * 0.75, mbClipMix, mbClipMix};
+    dcClipAmt = {dc3Amt, dc4Amt, dc5Amt, dc6Amt};
+    for (std::size_t i = 0; i < 4; ++i) {
+        dcClipInvKnee[i] = 1.0 / std::max(tiny, dcClipThresh[i] * dcKneeMul[i]);
+    }
     b1DetScGain = densityDetectorGain * dbToLin(-p023 * 0.55 * bassScRelief - 1.00 * lowBassFloor);
     b2DetScGain = densityDetectorGain * dbToLin(-p023 * 0.35 * bassScRelief - 0.45 * lowBassFloor);
     adaptBassSplitA = 1.0 - std::exp(-2.0 * pi * 190.0 / sampleRate);
@@ -2005,10 +2401,13 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     bassClipMakeup = 1.00 + 0.08 * bassClip + 0.55 * bassClip * bassClipDensity;
     recombClipThresh = ceiling * (0.97 - 0.16 * recombControl);
     recombClipKnee = 0.68 - 0.18 * recombControl;
+    recombClipInvKnee = 1.0 / std::max(tiny, recombClipThresh * recombClipKnee);
     if (clipperStyleBase == 0) { clipStage1 = clipRef * 0.96; clipKnee1 = 0.55; clipStage2 = clipRef * 0.998; clipKnee2 = 0.35; }
     else if (clipperStyleBase == 1) { clipStage1 = clipRef * 0.92; clipKnee1 = 0.46; clipStage2 = clipRef * 0.990; clipKnee2 = 0.30; }
     else if (clipperStyleBase == 2) { clipStage1 = clipRef * 0.88; clipKnee1 = 0.38; clipStage2 = clipRef * 0.975; clipKnee2 = 0.24; }
     else { clipStage1 = clipRef * 0.80; clipKnee1 = 0.26; clipStage2 = clipRef * 0.950; clipKnee2 = 0.18; }
+    clipInvKnee1 = 1.0 / std::max(tiny, clipStage1 * clipKnee1);
+    clipInvKnee2 = 1.0 / std::max(tiny, clipStage2 * clipKnee2);
     sideScale = p054 * 0.01;
     p061 = static_cast<int>(std::floor(clamp(p061, 0.0, 4.0) + 0.5));
     const double fmTauSeconds = (p061 == 1 || p061 == 3)
@@ -2032,7 +2431,10 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
     foundationGuard.bodyR.setPeak(90.0, 1.10, 0.0, sampleRate);
     transitionPeakL.setPeak(105.0, 1.0, transitionFill * 1.6, sampleRate); transitionPeakR.setPeak(105.0, 1.0, transitionFill * 1.6, sampleRate);
     lowFloorL.setPeak(58.0, 0.75, lowBassFloor * 0.65, sampleRate); lowFloorR.setPeak(58.0, 0.75, lowBassFloor * 0.65, sampleRate);
-    if (p080 == 1) {
+    // Podcast's existing switch still defines the steady-state voicing.
+    // Hold the same filter coefficients while fading out on a live edit.
+    podcastTopMixStep = 1.0 / std::max(1.0, std::floor(sampleRate * 0.010 + 0.5));
+    if (p080 == 1 || (p080 == 0 && params.mode == Mode::PodcastLeveler)) {
         lpf15_1L.setLowpass(17000.0, 0.55, sampleRate); lpf15_1R.setLowpass(17000.0, 0.55, sampleRate);
         lpf15_2L.setLowpass(21000.0, 0.50, sampleRate); lpf15_2R.setLowpass(21000.0, 0.50, sampleRate);
     } else if (p080 == 2) {
@@ -2055,10 +2457,10 @@ void OptiLabCoreEngine::applyModeAndDerivedParameters() {
         densityCrossover1Hz, densityCrossover2Hz, densityCrossover3Hz,
         densityCrossover4Hz, densityCrossover5Hz
     };
-    densityLr4L.configure(densityCrossoverHz, sampleRate);
-    densityLr4R.configure(densityCrossoverHz, sampleRate);
-    densityLr8L.configure(densityCrossoverHz, sampleRate);
-    densityLr8R.configure(densityCrossoverHz, sampleRate);
+    densityLr4.configure(densityCrossoverHz, sampleRate);
+    densityLr8.configure(densityCrossoverHz, sampleRate);
+    const double minRefRms = dbToLin(-60.0);
+    hybridMinRefRmsSq = minRefRms * minRefRms;
     fcsResidueA = 1.0 - std::exp(-2.0 * pi * 12000.0 / sampleRate);
     refreshRoutingCache();
     realtimeDerivedDirty_ = false;
@@ -2093,13 +2495,12 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
     // Full bypass is a zero-latency wire, including the shared mastering stage.
     if (c20 == 0 && outputTap == OutputTap::FullChain
         && allSectionsBypassedCache) {
-        for (int boundary = 1; boundary <= 6; ++boundary) {
-            if constexpr (Analyze) {
+        if constexpr (Analyze) {
+            for (int boundary = 1; boundary <= 6; ++boundary) {
                 auto& section = analysis->sections[static_cast<std::size_t>(boundary - 1)];
                 section.input = {static_cast<float>(l), static_cast<float>(r)};
                 section.output = section.input;
             }
-
         }
         if constexpr (Analyze) {
             analysis->output = {static_cast<float>(l), static_cast<float>(r)};
@@ -2122,11 +2523,10 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
         l *= inputGain;
         r *= inputGain;
         if (p006) {
-            // The first pole preserves the baseline response. Optional
-            // slopes only cascade additional poles after that exact operation.
+            // Stream runs its additional pole after Bass.
             l = hp30L.hp(l, hpf30A);
             r = hp30R.hp(r, hpf30A);
-            for (int stage = 0; stage < c29; ++stage) {
+            for (int stage = 0; stage < (params.mode == Mode::StreamPolish ? 0 : c29); ++stage) {
                 l = subsonicExtraL[static_cast<std::size_t>(stage)].hp(l, hpf30A);
                 r = subsonicExtraR[static_cast<std::size_t>(stage)].hp(r, hpf30A);
             }
@@ -2168,7 +2568,19 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
         double lowR = 0.0;
         double highL = 0.0;
         double highR = 0.0;
-        if (c26 == 0) {
+        if (params.mode == Mode::StreamPolish) {
+            // Bilinear first-order lowpass and its complementary residual.
+            const auto split = [&](double x, OnePole& state) {
+                const double v = (x - state.z) * agcSplitA;
+                const double y = v + state.z;
+                state.z = y + v;
+                return y;
+            };
+            lowL = split(agcL, agcLpL);
+            lowR = split(agcR, agcLpR);
+            highL = agcL - lowL;
+            highR = agcR - lowR;
+        } else if (c26 == 0) {
             // One-pole residual split.
             lowL = agcLpL.lp(agcL, agcSplitA);
             lowR = agcLpR.lp(agcR, agcSplitA);
@@ -2189,7 +2601,15 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
         }
         const double lowDet = absmax2(lowL, lowR);
         const double highDet = absmax2(highL, highR);
-        const double fullDet = absmax2(agcL, agcR);
+        double fullDet = absmax2(agcL, agcR);
+        // Keep the sidechain history warm during live Adapt changes.
+        if (params.mode == Mode::PodcastLeveler) {
+            fullDet = absmax2(streamGateL.run(agcL), streamGateR.run(agcR));
+        } else if (params.mode == Mode::StreamPolish) {
+            const double filtered = absmax2(streamGateL.run(agcL), streamGateR.run(agcR));
+            if (streamAgcRefinementWeight > 0.0)
+                fullDet = streamAgcRefinementWeight >= 1.0 ? filtered : fullDet + streamAgcRefinementWeight * (filtered - fullDet);
+        }
         double lowEnv = agcLowEnv.run(lowDet, agcEnvAttack, agcRelease);
         double highEnv = agcHighEnv.run(highDet, agcEnvAttack, agcRelease);
 
@@ -2220,7 +2640,9 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
 
         double lowTargetGain = clamp(agcTarget / std::max(lowEnv, tiny), agcMinGain, agcMaxGain);
         double highTargetGain = clamp(agcTarget / std::max(highEnv, tiny), agcMinGain, agcMaxGain);
-        if (params.mode != Mode::StreamPolish || c26 != 2)
+        if (params.mode == Mode::StreamPolish)
+            lowTargetGain = std::min(lowTargetGain, highTargetGain);
+        else
             lowTargetGain = lowTargetGain * (1.0 - bassCoupling) + highTargetGain * bassCoupling;
         if (gateEffective > 0.0) {
             lowTargetGain = lowTargetGain * (1.0 - gateEffective) + std::min(lowTargetGain, agcLGain) * gateEffective;
@@ -2231,6 +2653,19 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
         const double agcHighDepth = clamp((1.0 - agcHGain) / 0.75, 0.0, 1.0);
         double agcLowRel = agcRelease * (1.0 - pdAgc * agcLowDepth) + agcReleaseSlow * (pdAgc * agcLowDepth);
         double agcHighRel = agcRelease * (1.0 - pdAgc * agcHighDepth) + agcReleaseSlow * (pdAgc * agcHighDepth);
+        if (streamAgcRefinementWeight > 0.0) {
+            const auto refineRecovery = [&](double gain, double target, double release) {
+                if (target <= gain) return release;
+                const double knee = gain * 1.6;
+                const double excess = target - knee;
+                const double span = std::max(knee, tiny);
+                if (excess >= span) return release;
+                const double x = excess <= 0.0 ? 0.0 : smoothstep01(excess / span);
+                return release + streamAgcRefinementWeight * (1.0 - x) * (streamRecoverySlow - release);
+            };
+            agcLowRel = refineRecovery(agcLGain, lowTargetGain, agcLowRel);
+            agcHighRel = refineRecovery(agcHGain, highTargetGain, agcHighRel);
+        }
         agcLowRel = agcLowRel * (1.0 - gateEffective) + gateAgcFreezeRelease * gateEffective;
         agcHighRel = agcHighRel * (1.0 - gateEffective) + gateAgcFreezeRelease * gateEffective;
         gateReopenRelMix = gateReopenEnv * (0.35 + 0.45 * gateReopenStrength);
@@ -2243,6 +2678,9 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
         agcLGain += driftAmt * (gateAgcDriftTarget - agcLGain);
         agcHGain += driftAmt * (gateAgcDriftTarget - agcHGain);
 
+        // Maintain the asymmetric constraint even during gate drift and recovery.
+        if (params.mode == Mode::StreamPolish)
+            agcLGain = std::min(agcLGain, agcHGain);
         const double agcDriveSafe = std::max(agcDrive, tiny);
         const double agcLowProcGain = agcDrive * agcLGain;
         const double agcHighProcGain = agcDrive * agcHGain;
@@ -2258,25 +2696,12 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
             currentAgcLowEffGain = agcLowEffGain;
             currentAgcHighEffGain = agcHighEffGain;
         }
-        // Keep the LR4 detectors independent in Stream. In the Classic
-        // Parallel range, apply their gain commands using a complementary
-        // residual audio split so equal gains preserve the input waveform.
-        // Warm the residual state throughout Stream for live Adapt changes.
-        if (params.mode == Mode::StreamPolish && c26 == 2) {
-            const double audioLowL = agcLpL.lp(l, agcSplitA);
-            const double audioLowR = agcLpR.lp(r, agcSplitA);
-            if (c22 == 2) {
-                l = l * agcHighEffGain + audioLowL * (agcLowEffGain - agcHighEffGain);
-                r = r * agcHighEffGain + audioLowR * (agcLowEffGain - agcHighEffGain);
-            } else {
-                l = (lowL / agcDriveSafe) * agcLowEffGain + (highL / agcDriveSafe) * agcHighEffGain;
-                r = (lowR / agcDriveSafe) * agcLowEffGain + (highR / agcDriveSafe) * agcHighEffGain;
-            }
-        } else {
-            l = (lowL / agcDriveSafe) * agcLowEffGain + (highL / agcDriveSafe) * agcHighEffGain;
-            r = (lowR / agcDriveSafe) * agcLowEffGain + (highR / agcDriveSafe) * agcHighEffGain;
-        }
-        if (postAgcSmoothDriveAmt > 0.0000001) {
+        l = (lowL / agcDriveSafe) * agcLowEffGain + (highL / agcDriveSafe) * agcHighEffGain;
+        r = (lowR / agcDriveSafe) * agcLowEffGain + (highR / agcDriveSafe) * agcHighEffGain;
+        if (params.mode == Mode::StreamPolish) {
+            l = postAgcRoundL.runPurestDrive(l, postAgcSmoothDriveAmt) * postAgcSmoothRecoveryGain;
+            r = postAgcRoundR.runPurestDrive(r, postAgcSmoothDriveAmt) * postAgcSmoothRecoveryGain;
+        } else if (postAgcSmoothDriveAmt > 0.0000001) {
             l = postAgcRoundL.run(l, postAgcSmoothDriveAmt) * postAgcSmoothRecoveryGain;
             r = postAgcRoundR.run(r, postAgcSmoothDriveAmt) * postAgcSmoothRecoveryGain;
         }
@@ -2388,6 +2813,13 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
             l = highL2 + (lowL2 - driveL) + bassclipPreL.run(driveL, bassClipPreTh, bassClipPreAmt, 0.42, bassClipPreDrive, 0.22, bassClipPreResA) * bassClipMakeup;
             r = highR2 + (lowR2 - driveR) + bassclipPreR.run(driveR, bassClipPreTh, bassClipPreAmt, 0.42, bassClipPreDrive, 0.22, bassClipPreResA) * bassClipMakeup;
         }
+        if (p006 && params.mode == Mode::StreamPolish) {
+            // Remove subsonic energy restored by Adaptive Bass.
+            for (int stage = 0; stage < c29; ++stage) {
+                l = subsonicExtraL[static_cast<std::size_t>(stage)].hp(l, hpf30A);
+                r = subsonicExtraR[static_cast<std::size_t>(stage)].hp(r, hpf30A);
+            }
+        }
         const double bassProcessedL = l;
         const double bassProcessedR = r;
         if (outputTap == OutputTap::BassTestpoint)
@@ -2422,14 +2854,12 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
             b1R = bandsR[0]; b2R = bandsR[1]; b3R = bandsR[2]; b4R = bandsR[3]; b5R = bandsR[4]; b6R = bandsR[5];
         } else if (c22 == 3) {
             std::array<double, 6> bandsL{}, bandsR{};
-            densityLr4L.split(l, bandsL);
-            densityLr4R.split(r, bandsR);
+            densityLr4.split(l, r, bandsL, bandsR);
             b1L = bandsL[0]; b2L = bandsL[1]; b3L = bandsL[2]; b4L = bandsL[3]; b5L = bandsL[4]; b6L = bandsL[5];
             b1R = bandsR[0]; b2R = bandsR[1]; b3R = bandsR[2]; b4R = bandsR[3]; b5R = bandsR[4]; b6R = bandsR[5];
         } else if (c22 == 4) {
             std::array<double, 6> bandsL{}, bandsR{};
-            densityLr8L.split(l, bandsL);
-            densityLr8R.split(r, bandsR);
+            densityLr8.split(l, r, bandsL, bandsR);
             b1L = bandsL[0]; b2L = bandsL[1]; b3L = bandsL[2]; b4L = bandsL[3]; b5L = bandsL[4]; b6L = bandsL[5];
             b1R = bandsR[0]; b2R = bandsR[1]; b3R = bandsR[2]; b4R = bandsR[3]; b5R = bandsR[4]; b6R = bandsR[5];
         } else {
@@ -2469,17 +2899,19 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
             const double edgeDet = b4Det * 0.30 + b5Det * 0.85 + b6Det * 0.18;
             const double progDet = std::max(absmax2(l, r), std::max(edgeDet, airDet) * 1.08);
             const double programLevel = std::max(adaptTopProgEnv.run(progDet, adaptTopDetAttack, adaptTopDetRelease), tiny);
-            const double edgeRatio = adaptTopEdgeEnv.run(edgeDet, adaptTopDetAttack, adaptTopDetRelease) / programLevel;
-            const double airRatio = adaptTopAirEnv.run(airDet, adaptTopDetAttack, adaptTopDetRelease) / programLevel;
-            const double edgeDull = clamp((adaptTopEdgeTargetLow - edgeRatio) / std::max(adaptTopEdgeTargetLow - 0.060, tiny), 0.0, 1.0);
-            const double edgeBright = clamp((edgeRatio - adaptTopEdgeTargetHigh) / std::max(0.78 - adaptTopEdgeTargetHigh, tiny), 0.0, 1.0);
-            double presenceTargetDb = adaptTopPresenceMaxBoostDb * edgeDull - adaptTopPresenceMaxCutDb * edgeBright;
-            const double airDull = clamp((adaptTopAirTargetLow - airRatio) / std::max(adaptTopAirTargetLow - 0.006, tiny), 0.0, 1.0);
-            const double airBright = clamp((airRatio - adaptTopAirTargetHigh) / std::max(0.38 - adaptTopAirTargetHigh, tiny), 0.0, 1.0);
-            double airTargetDb = adaptTopAirMaxBoostDb * airDull - adaptTopAirMaxCutDb * airBright;
-            const double edgeGuard = clamp((edgeRatio - 0.46) / 0.34, 0.0, 1.0);
-            airTargetDb -= std::max(airTargetDb, 0.0) * (0.55 * edgeGuard);
+            const double edgeLevel = adaptTopEdgeEnv.run(edgeDet, adaptTopDetAttack, adaptTopDetRelease);
+            const double airLevel = adaptTopAirEnv.run(airDet, adaptTopDetAttack, adaptTopDetRelease);
             if (adaptiveCpuTick) {
+                const double edgeRatio = edgeLevel / programLevel;
+                const double airRatio = airLevel / programLevel;
+                const double edgeDull = clamp((adaptTopEdgeTargetLow - edgeRatio) / std::max(adaptTopEdgeTargetLow - 0.060, tiny), 0.0, 1.0);
+                const double edgeBright = clamp((edgeRatio - adaptTopEdgeTargetHigh) / std::max(0.78 - adaptTopEdgeTargetHigh, tiny), 0.0, 1.0);
+                double presenceTargetDb = adaptTopPresenceMaxBoostDb * edgeDull - adaptTopPresenceMaxCutDb * edgeBright;
+                const double airDull = clamp((adaptTopAirTargetLow - airRatio) / std::max(adaptTopAirTargetLow - 0.006, tiny), 0.0, 1.0);
+                const double airBright = clamp((airRatio - adaptTopAirTargetHigh) / std::max(0.38 - adaptTopAirTargetHigh, tiny), 0.0, 1.0);
+                double airTargetDb = adaptTopAirMaxBoostDb * airDull - adaptTopAirMaxCutDb * airBright;
+                const double edgeGuard = clamp((edgeRatio - 0.46) / 0.34, 0.0, 1.0);
+                airTargetDb -= std::max(airTargetDb, 0.0) * (0.55 * edgeGuard);
                 adaptTopPresenceTargetCached = dbToLin(presenceTargetDb);
                 adaptTopAirTargetCached = dbToLin(airTargetDb);
             }
@@ -2509,288 +2941,305 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
             ++foundationGuard.feedbackCount;
         }
 
-        const double gateXt2Strength = gateEffective * 0.78;
-        double lowBandReleaseGated = lowBandRelease * (1.0 - gateXt2Strength) + gateXt2FreezeRelease * gateXt2Strength;
-        double lowBandReleaseSlowGated = lowBandReleaseSlow * (1.0 - gateXt2Strength) + gateXt2FreezeRelease * gateXt2Strength;
-        double bandReleaseGated = bandRelease * (1.0 - gateXt2Strength) + gateXt2FreezeRelease * gateXt2Strength;
-        double bandReleaseSlowGated = bandReleaseSlow * (1.0 - gateXt2Strength) + gateXt2FreezeRelease * gateXt2Strength;
-        lowBandReleaseGated = lowBandReleaseGated * (1.0 - gateReopenRelMix) + gateReopenRelease * gateReopenRelMix;
-        lowBandReleaseSlowGated = lowBandReleaseSlowGated * (1.0 - gateReopenRelMix) + gateReopenRelease * gateReopenRelMix;
-        bandReleaseGated = bandReleaseGated * (1.0 - gateReopenRelMix) + gateReopenRelease * gateReopenRelMix;
-        bandReleaseSlowGated = bandReleaseSlowGated * (1.0 - gateReopenRelMix) + gateReopenRelease * gateReopenRelMix;
-
-        std::array<double, 6> sourceL{b1L, b2L, b3L, b4L, b5L, b6L};
-        std::array<double, 6> sourceR{b1R, b2R, b3R, b4R, b5R, b6R};
-        std::array<double, 6> compGain{};
-        const bool independentStream = params.mode == Mode::StreamPolish && c22 >= 3;
-        compGain[0] = lim[0].bandLimitPd(absmax2(sourceL[0], sourceR[0]) * b1DetScGain, b1Thresh, bandAttack, lowBandReleaseGated, lowBandReleaseSlowGated, pdRelease);
-        compGain[1] = lim[1].bandLimitPd(absmax2(sourceL[1], sourceR[1]) * b2DetScGain, b2Thresh, bandAttack, lowBandReleaseGated, lowBandReleaseSlowGated, pdRelease);
-        compGain[2] = lim[2].bandLimitPdSoft(absmax2(sourceL[2], sourceR[2]) * densityDetectorGain, b3Thresh, upperMidBandAttack, bandReleaseGated, bandReleaseSlowGated, pdRelease, 4.2, 0.30, 0.14);
-        compGain[3] = lim[3].bandLimitPdSoft(absmax2(sourceL[3], sourceR[3]) * densityDetectorGain, b4Thresh, upperBandAttack, bandReleaseGated, bandReleaseSlowGated, pdRelease, 3.1, 0.42, 0.16);
-        compGain[4] = lim[4].bandLimitPdSoft(absmax2(sourceL[4], sourceR[4]) * densityDetectorGain, b5Thresh, upperBandAttack, bandReleaseGated, bandReleaseSlowGated, pdRelease, 2.6, 0.55, 0.18);
-        compGain[5] = lim[5].bandLimitPdSoft(absmax2(sourceL[5], sourceR[5]) * densityDetectorGain, b6Thresh, upperBandAttack, bandReleaseGated, bandReleaseSlowGated, pdRelease, 2.4, 0.65, 0.20);
-        for (double& gain : compGain) {
-            gain = 1.0 - xt2Mix * (1.0 - gain);
-        }
-        const double compLowSharedGain = std::sqrt(std::max(compGain[0] * compGain[1], tiny));
-        const double compLink = independentStream ? 0.0 : lowCoherence * (1.0 - podcastContour);
-        compGain[0] = compGain[0] * (1.0 - compLink) + compLowSharedGain * compLink;
-        compGain[1] = compGain[1] * (1.0 - compLink) + compLowSharedGain * compLink;
-        // Keep the air band linked to Band 5 for stable upper-frequency movement,
-        // but do not discard Band 6's own detector.  A bright source can carry
-        // sustained energy almost entirely above the final crossover; copying the
-        // Band 5 gain here allowed that energy through the compressor side of the
-        // compressor-to-limiter blend without meaningful control.
-        if (!independentStream) compGain[5] = std::min(compGain[4], compGain[5]);
-
-        std::array<double, 6> compBandL = sourceL;
-        std::array<double, 6> compBandR = sourceR;
-        if (mbClipMix > 0.0) {
-            compBandL[2] = mbClipL[0].run(compBandL[2], mbWorkRef * 0.56, mbClipMix * 0.55, 0.42, dc3Amt, distCancelA);
-            compBandR[2] = mbClipR[0].run(compBandR[2], mbWorkRef * 0.56, mbClipMix * 0.55, 0.42, dc3Amt, distCancelA);
-            compBandL[3] = mbClipL[1].run(compBandL[3], mbWorkRef * 0.48, mbClipMix * 0.75, 0.36, dc4Amt, distCancelA);
-            compBandR[3] = mbClipR[1].run(compBandR[3], mbWorkRef * 0.48, mbClipMix * 0.75, 0.36, dc4Amt, distCancelA);
-            compBandL[4] = mbClipL[2].run(compBandL[4], mbWorkRef * 0.40, mbClipMix, 0.30, dc5Amt, distCancelA);
-            compBandR[4] = mbClipR[2].run(compBandR[4], mbWorkRef * 0.40, mbClipMix, 0.30, dc5Amt, distCancelA);
-            compBandL[5] = mbClipL[3].run(compBandL[5], mbWorkRef * 0.32, mbClipMix, 0.24, dc6Amt, distCancelA);
-            compBandR[5] = mbClipR[3].run(compBandR[5], mbWorkRef * 0.32, mbClipMix, 0.24, dc6Amt, distCancelA);
-        }
-
-        std::array<double, 6> compProcessedL{};
-        std::array<double, 6> compProcessedR{};
-        for (std::size_t i = 0; i < 6; ++i) {
-            compProcessedL[i] = compBandL[i] * compGain[i];
-            compProcessedR[i] = compBandR[i] * compGain[i];
-        }
-
         std::array<double, 6> pL{};
         std::array<double, 6> pR{};
-        std::array<double, 6> limiterGain{};
-        if (useCoreDensity) {
-            const std::array<double, 3> sourcePeak{
-                absmax2(sourceL[0], sourceR[0]) + 0.0000001,
-                absmax2(sourceL[1], sourceR[1]) + 0.0000001,
-                absmax2(sourceL[2], sourceR[2]) + 0.0000001
-            };
-            for (std::size_t i = 0; i < 3; ++i) {
-                const double postPeak = absmax2(compProcessedL[i], compProcessedR[i]) + 0.0000001;
-                shapeCompRatioBlock[i] = std::max(shapeCompRatioBlock[i], sourcePeak[i] / postPeak);
-            }
-            if (shapeRecoveryTick) {
-                const std::array<double, 3> allowance{0.18, 0.18, 0.25};
-                const std::array<double, 3> scale{0.55, 0.62, 0.18};
-                const std::array<double, 3> cap{2.30, 2.45, 0.65};
-                for (std::size_t i = 0; i < 3; ++i) {
-                    const double lossDb = std::max(0.0, linToDb(shapeCompRatioBlock[i]) - allowance[i]);
-                    const double targetDb = std::min(lossDb * scale[i], cap[i]) * mbShape;
-                    const double coefficient = targetDb < shapeCompRecoveryDb[i]
-                        ? shapeRecoveryReleaseBlock : shapeRecoveryAttackBlock;
-                    shapeCompRecoveryDb[i] += coefficient * (targetDb - shapeCompRecoveryDb[i]);
-                    compRecoveryGain[i] = dbToLin(shapeCompRecoveryDb[i]);
-                    shapeCompRatioBlock[i] = 1.0;
-                }
-            }
-            for (std::size_t i = 0; i < 3; ++i) {
-                compProcessedL[i] *= compRecoveryGain[i];
-                compProcessedR[i] *= compRecoveryGain[i];
-            }
-
-            std::array<double, 6> limiterProcessedL{};
-            std::array<double, 6> limiterProcessedR{};
-            // The event limiter moves toward a serial compressor feed as
-            // peak-control authority rises. Keep the band shaver at its
-            // auditioned 35% mix to protect sustained material.
-            const double eventShaveAmount = 0.35;
-            std::array<double, 6> eventSourceL{};
-            std::array<double, 6> eventSourceR{};
-            if (streamAnchorPeakControlWeight_ >= 1.0) {
-                // Full anchor authority: use the serial compressor feed.
-                eventSourceL = compProcessedL;
-                eventSourceR = compProcessedR;
-            } else if (streamAnchorPeakControlWeight_ > 0.0) {
-                for (std::size_t i = 0; i < 6; ++i) {
-                    eventSourceL[i] = sourceL[i]
-                        + (compProcessedL[i] - sourceL[i]) * streamAnchorPeakControlWeight_;
-                    eventSourceR[i] = sourceR[i]
-                        + (compProcessedR[i] - sourceR[i]) * streamAnchorPeakControlWeight_;
-                }
-            } else {
-                eventSourceL = sourceL;
-                eventSourceR = sourceR;
-            }
-            for (std::size_t i = 0; i < 6; ++i) {
-                limiterGain[i] = mbEvent[i].run(
-                    absmax2(eventSourceL[i], eventSourceR[i]),
-                    limiterWorkDb[i],
-                    limiterQuietThreshold[i],
-                    mbEventAttack,
-                    sampleRate * c39,
-                    mbEventMinimumRelease,
-                    mbEventMaximumRelease
-                );
-                limiterProcessedL[i] = eventSourceL[i] * limiterGain[i];
-                limiterProcessedR[i] = eventSourceR[i] * limiterGain[i];
-            }
-            limiterProcessedL[3] *= mbPresencePost; limiterProcessedR[3] *= mbPresencePost;
-            limiterProcessedL[4] *= mbPresencePost; limiterProcessedR[4] *= mbPresencePost;
-            limiterProcessedL[5] *= mbBrilliancePost; limiterProcessedR[5] *= mbBrilliancePost;
-            for (std::size_t i = 0; i < 6; ++i) {
-                limiterProcessedL[i] = limiterBandClip(limiterProcessedL[i], limiterWork[i], eventShaveAmount, 0.75);
-                limiterProcessedR[i] = limiterBandClip(limiterProcessedR[i], limiterWork[i], eventShaveAmount, 0.75);
-            }
-
-            for (std::size_t i = 0; i < 3; ++i) {
-                const double postPeak = absmax2(limiterProcessedL[i], limiterProcessedR[i]) + 0.0000001;
-                shapeLimiterRatioBlock[i] = std::max(shapeLimiterRatioBlock[i], sourcePeak[i] / postPeak);
-            }
-            if (shapeRecoveryTick) {
-                const std::array<double, 3> allowance{0.18, 0.18, 0.25};
-                const std::array<double, 3> scale{0.62, 0.70, 0.20};
-                const std::array<double, 3> cap{2.60, 2.75, 0.75};
-                for (std::size_t i = 0; i < 3; ++i) {
-                    const double lossDb = std::max(0.0, linToDb(shapeLimiterRatioBlock[i]) - allowance[i]);
-                    const double targetDb = std::min(lossDb * scale[i], cap[i]) * mbShape;
-                    const double coefficient = targetDb < shapeLimiterRecoveryDb[i]
-                        ? shapeRecoveryReleaseBlock : shapeRecoveryAttackBlock;
-                    shapeLimiterRecoveryDb[i] += coefficient * (targetDb - shapeLimiterRecoveryDb[i]);
-                    limiterRecoveryGain[i] = dbToLin(shapeLimiterRecoveryDb[i]);
-                    shapeLimiterRatioBlock[i] = 1.0;
-                }
-            }
-            for (std::size_t i = 0; i < 3; ++i) {
-                limiterProcessedL[i] *= limiterRecoveryGain[i];
-                limiterProcessedR[i] *= limiterRecoveryGain[i];
-            }
-
-            for (std::size_t i = 0; i < 6; ++i) {
-                limiterProcessedL[i] *= mbLimiterForkCalibrationGain;
-                limiterProcessedR[i] *= mbLimiterForkCalibrationGain;
-                pL[i] = compProcessedL[i] * mbCompKeep + limiterProcessedL[i] * mbCompLimiter;
-                pR[i] = compProcessedR[i] * mbCompKeep + limiterProcessedR[i] * mbCompLimiter;
-            }
-
-            for (std::size_t i = 0; i < 6; ++i) {
-                shapePowerAccum[i] += (pL[i] * pL[i] + pR[i] * pR[i]) * 0.5;
-            }
-            ++shapeBlockCounter;
-            if (shapeBlockCounter >= 32) {
-                shapeBlockCounter = 0;
-                for (std::size_t i = 0; i < 6; ++i) {
-                    shapeLevel[i] += shapeServoLevelBlock * (shapePowerAccum[i] * 0.03125 - shapeLevel[i]);
-                    shapePowerAccum[i] = 0.0;
-                }
-                const double referenceLevel = std::sqrt(std::max((shapeLevel[2] + shapeLevel[3]) * 0.5, 0.000000000001));
-                std::array<double, 6> ratioDb{};
-                for (std::size_t i = 0; i < 6; ++i) {
-                    ratioDb[i] = linToDb(std::sqrt(std::max(shapeLevel[i], 0.000000000001)) / referenceLevel);
-                }
-                const double presenceBiasDb = clamp(p042, -6.0, 6.0);
-                const double brillianceBiasDb = clamp(p043, -6.0, 6.0);
-                const std::array<double, 6> targetProfileDb{
-                    -1.8, -0.7, -0.3, 0.0,
-                    -2.2 + presenceBiasDb * 0.24,
-                    -4.6 + brillianceBiasDb * 0.26
-                };
-                std::array<double, 6> servoTargetDb{};
-                servoTargetDb[0] = (clamp((targetProfileDb[0] - ratioDb[0]) * 0.34, -1.75, 2.40) + 2.5) * mbShape;
-                servoTargetDb[1] = (clamp((targetProfileDb[1] - ratioDb[1]) * 0.36, -1.65, 2.55) + 0.9) * mbShape;
-                servoTargetDb[2] = clamp((targetProfileDb[2] - ratioDb[2]) * 0.16, -0.60, 0.55) * mbShape;
-                servoTargetDb[3] = clamp((targetProfileDb[3] - ratioDb[3]) * 0.10, -0.40, 0.40) * mbShape;
-                servoTargetDb[4] = clamp((targetProfileDb[4] - ratioDb[4]) * 0.18, -1.10, 1.15) * shapeHighAmount;
-                servoTargetDb[5] = clamp((targetProfileDb[5] - ratioDb[5]) * 0.18, -1.35, 1.35) * shapeHighAmount;
-                // Stream: slow control of excessive treble, not more fast compression.
-                if (independentStream) {
-                    servoTargetDb[4] -= clamp((ratioDb[4] - targetProfileDb[4]) * 0.45, 0.0, 2.0) * mbShape;
-                    servoTargetDb[5] -= clamp((ratioDb[5] - targetProfileDb[5]) * 0.50, 0.0, 3.0) * mbShape;
-                }
-                // Stream: measure genuine air loss, independently of the post-Density
-                // spectral servo. Never restore a bright source merely because the
-                // limiter has already made it darker. No upper-midrange makeup.
-                if (streamToneMakeup) {
-                    for (std::size_t i = 0; i < streamToneLevel.size(); ++i) {
-                        streamToneLevel[i] += shapeServoLevelBlock * (streamTonePowerAccum[i] * 0.03125 - streamToneLevel[i]);
-                        streamTonePowerAccum[i] = 0.0;
-                    }
-                    // Preserve the bottom octave(s) after heavy density; do not boost bass-heavy material.
-                    if (streamToneLevel[0] > 9e-6 && streamToneLevel[3] > 1e-9) {
-                        const double bassRatioDb = 10.0 * std::log10(streamToneLevel[3] / streamToneLevel[0]);
-                        const double relativeLoss = bassRatioDb - ratioDb[0];
-                        const double bassGuard = clamp((18.0 - bassRatioDb) / 7.0, 0.0, 1.0);
-                        const double cutGuard = useFoundationGuard ? clamp((2.5 - std::max(foundationGuard.deepCutStateDb, foundationGuard.usefulCutStateDb)) / 2.0, 0.0, 1.0) : 1.0;
-                        const double boostGuard = useFoundationGuard ? clamp((3.0 - std::max(foundationGuard.deepBoostStateDb, foundationGuard.usefulBoostStateDb)) / 2.0, 0.0, 1.0) : 1.0;
-                        const double makeup = std::min(5.5, 1.15 * std::max(0.0, relativeLoss - (servoTargetDb[0] - (servoTargetDb[2] + servoTargetDb[3]) * 0.5)));
-                        servoTargetDb[0] += makeup * bassGuard * cutGuard * boostGuard * clamp(c37 / 6.0, 0.0, 1.0);
-                    }
-                    const double rawAirDb = 10.0 * std::log10(std::max(streamToneLevel[1], 1e-12) / std::max(streamToneLevel[0], 1e-12));
-                    const double forkGain = mbCompKeep + mbCompLimiter * mbLimiterForkCalibrationGain * mbBrilliancePost;
-                    const double lossDb = 10.0 * std::log10(std::max(streamToneLevel[2] * forkGain * forkGain, 1e-12) / std::max(shapeLevel[5], 1e-12));
-                    if (streamToneLevel[0] > 9e-6 && streamToneLevel[1] > 1e-9) {
-                        const double sourceGuard = clamp((6.0 - rawAirDb) / 6.0, 0.0, 1.0);
-                        const double postGuard = clamp((targetProfileDb[5] + 6.0 - ratioDb[5]) / 6.0, 0.0, 1.0);
-                        const double thresholdWeight = clamp(c37 / 6.0, 0.0, 1.0);
-                        const double airRecoveryScale = 0.95 + 0.40 * clamp((8.0 - c37) / 2.0, 0.0, 1.0);
-                        servoTargetDb[5] += std::min(6.5, std::max(0.0, lossDb) * airRecoveryScale) * sourceGuard * postGuard * thresholdWeight;
-                    }
-                }
-                // Approved strong speech restoration, progressively engaged by Adapt.
-                if (podcastContour > 0.0) {
-                    if (referenceLevel > 0.003) {
-                        servoTargetDb[4] += podcastContour * clamp((-0.5 - ratioDb[4]) * 1.1, 0.0, 8.0);
-                        servoTargetDb[5] += podcastContour * clamp((-3.0 - ratioDb[5]) * 1.1, 0.0, 10.0);
-                    } else {
-                        servoTargetDb[4] = shapeServoDb[4];
-                        servoTargetDb[5] = shapeServoDb[5];
-                    }
-                }
-                for (std::size_t i = 0; i < 6; ++i) {
-                    shapeServoDb[i] += shapeServoGainBlock * (servoTargetDb[i] - shapeServoDb[i]);
-                    shapeServoGain[i] = dbToLin(shapeServoDb[i]);
-                }
-            }
-            for (std::size_t i = 0; i < 6; ++i) {
-                pL[i] *= shapeServoGain[i];
-                pR[i] *= shapeServoGain[i];
-            }
-            pL[3] *= presenceEdgeRecoveryGain; pR[3] *= presenceEdgeRecoveryGain;
-            pL[4] *= presenceBodyRecoveryGain; pR[4] *= presenceBodyRecoveryGain;
-            pL[5] *= brillianceRecoveryGain; pR[5] *= brillianceRecoveryGain;
-            if (densityProtectionDriveGain != 1.0) {
-                for (std::size_t i = 0; i < 6; ++i) {
-                    pL[i] *= densityProtectionDriveGain;
-                    pR[i] *= densityProtectionDriveGain;
-                }
-            }
+        // Only public Smooth stays neutral across Adapt. Mode changes reset history.
+        if (preparedCoreRecipe_ && publicSmoothRecipe_ && params.mode == Mode::SmoothLimiter
+            && xt2Mix == 0.0 && mbCompLimiter == 0.0 && mbShape == 0.0
+            && mbClipMix == 0.0 && densityProtectionDriveGain == 1.0) {
+            pL = {b1L, b2L, b3L, b4L, b5L, b6L};
+            pR = {b1R, b2R, b3R, b4R, b5R, b6R};
+            if (activityTracking) currentDensityGain = 1.0;
+            if constexpr (Analyze) analysis->sections[3].detectorGain = 1.0;
         } else {
-            pL = compProcessedL;
-            pR = compProcessedR;
-        }
-        if (podcastContour > 0.0) {
-            pL[0] *= podcastLowMakeup[0]; pR[0] *= podcastLowMakeup[0];
-            pL[1] *= podcastLowMakeup[1]; pR[1] *= podcastLowMakeup[1];
-        }
-        if (activityTracking) {
-            if (useCoreDensity) {
-                std::array<double, 6> blendedGain{};
-                for (std::size_t i = 0; i < 6; ++i) {
-                    blendedGain[i] = compGain[i] * mbCompKeep + limiterGain[i] * mbCompLimiter;
-                }
-                currentDensityGain = *std::min_element(blendedGain.begin(), blendedGain.end());
-            } else {
-                currentDensityGain = *std::min_element(compGain.begin(), compGain.end());
+            const double gateXt2Strength = gateEffective * 0.78;
+            double lowBandReleaseGated = lowBandRelease * (1.0 - gateXt2Strength) + gateXt2FreezeRelease * gateXt2Strength;
+            double lowBandReleaseSlowGated = lowBandReleaseSlow * (1.0 - gateXt2Strength) + gateXt2FreezeRelease * gateXt2Strength;
+            double bandReleaseGated = bandRelease * (1.0 - gateXt2Strength) + gateXt2FreezeRelease * gateXt2Strength;
+            double bandReleaseSlowGated = bandReleaseSlow * (1.0 - gateXt2Strength) + gateXt2FreezeRelease * gateXt2Strength;
+            lowBandReleaseGated = lowBandReleaseGated * (1.0 - gateReopenRelMix) + gateReopenRelease * gateReopenRelMix;
+            lowBandReleaseSlowGated = lowBandReleaseSlowGated * (1.0 - gateReopenRelMix) + gateReopenRelease * gateReopenRelMix;
+            bandReleaseGated = bandReleaseGated * (1.0 - gateReopenRelMix) + gateReopenRelease * gateReopenRelMix;
+            bandReleaseSlowGated = bandReleaseSlowGated * (1.0 - gateReopenRelMix) + gateReopenRelease * gateReopenRelMix;
+
+            std::array<double, 6> sourceL{b1L, b2L, b3L, b4L, b5L, b6L};
+            std::array<double, 6> sourceR{b1R, b2R, b3R, b4R, b5R, b6R};
+            std::array<double, 6> compGain{};
+            const bool independentStream = params.mode == Mode::StreamPolish && c22 >= 3;
+            compGain[0] = lim[0].bandLimitPd(absmax2(sourceL[0], sourceR[0]) * b1DetScGain, b1Thresh, bandInvThresh25[0], bandAttack, lowBandReleaseGated, lowBandReleaseSlowGated, pdRelease);
+            compGain[1] = lim[1].bandLimitPd(absmax2(sourceL[1], sourceR[1]) * b2DetScGain, b2Thresh, bandInvThresh25[1], bandAttack, lowBandReleaseGated, lowBandReleaseSlowGated, pdRelease);
+            compGain[2] = lim[2].bandLimitPdSoftExp(absmax2(sourceL[2], sourceR[2]) * densityDetectorGain, b3Thresh, bandInvThresh[2], bandInvThresh25[2], upperMidBandAttack, bandReleaseGated, bandReleaseSlowGated, pdRelease, (1.0 / 4.2) - 1.0, 0.30, 0.14);
+            compGain[3] = lim[3].bandLimitPdSoftExp(absmax2(sourceL[3], sourceR[3]) * densityDetectorGain, b4Thresh, bandInvThresh[3], bandInvThresh25[3], upperBandAttack, bandReleaseGated, bandReleaseSlowGated, pdRelease, (1.0 / 3.1) - 1.0, 0.42, 0.16);
+            compGain[4] = lim[4].bandLimitPdSoftExp(absmax2(sourceL[4], sourceR[4]) * densityDetectorGain, b5Thresh, bandInvThresh[4], bandInvThresh25[4], upperBandAttack, bandReleaseGated, bandReleaseSlowGated, pdRelease, (1.0 / 2.6) - 1.0, 0.55, 0.18);
+            compGain[5] = lim[5].bandLimitPdSoftExp(absmax2(sourceL[5], sourceR[5]) * densityDetectorGain, b6Thresh, bandInvThresh[5], bandInvThresh25[5], upperBandAttack, bandReleaseGated, bandReleaseSlowGated, pdRelease, (1.0 / 2.4) - 1.0, 0.65, 0.20);
+            for (double& gain : compGain) {
+                gain = 1.0 - xt2Mix * (1.0 - gain);
             }
-        }
-        if constexpr (Analyze) {
-            if (useCoreDensity) {
-                double minimumGain = std::numeric_limits<double>::max();
-                for (std::size_t i = 0; i < 6; ++i) {
-                    minimumGain = std::min(
-                        minimumGain,
-                        compGain[i] * mbCompKeep + limiterGain[i] * mbCompLimiter);
+            const double compLink = independentStream ? 0.0 : lowCoherence * (1.0 - podcastContour);
+            if (compLink != 0.0) {
+                const double compLowSharedGain = std::sqrt(std::max(compGain[0] * compGain[1], tiny));
+                compGain[0] = compGain[0] * (1.0 - compLink) + compLowSharedGain * compLink;
+                compGain[1] = compGain[1] * (1.0 - compLink) + compLowSharedGain * compLink;
+            }
+            // Keep the air band linked to Band 5 for stable upper-frequency movement,
+            // but do not discard Band 6's own detector.  A bright source can carry
+            // sustained energy almost entirely above the final crossover; copying the
+            // Band 5 gain here allowed that energy through the compressor side of the
+            // compressor-to-limiter blend without meaningful control.
+            if (!independentStream) compGain[5] = std::min(compGain[4], compGain[5]);
+
+            std::array<double, 6> compProcessedL;
+            std::array<double, 6> compProcessedR;
+            if (mbClipMix > 0.0) {
+                compProcessedL[0] = sourceL[0] * compGain[0];
+                compProcessedR[0] = sourceR[0] * compGain[0];
+                compProcessedL[1] = sourceL[1] * compGain[1];
+                compProcessedR[1] = sourceR[1] * compGain[1];
+                for (std::size_t i = 0; i < 4; ++i) {
+                    const std::size_t bi = i + 2;
+                    compProcessedL[bi] = mbClipL[i].runPre(sourceL[bi], dcClipThresh[i], dcClipInvKnee[i], dcClipMix[i], dcClipAmt[i], distCancelA) * compGain[bi];
+                    compProcessedR[bi] = mbClipR[i].runPre(sourceR[bi], dcClipThresh[i], dcClipInvKnee[i], dcClipMix[i], dcClipAmt[i], distCancelA) * compGain[bi];
                 }
-                analysis->sections[3].detectorGain = minimumGain;
             } else {
-                analysis->sections[3].detectorGain =
-                    *std::min_element(compGain.begin(), compGain.end());
+                for (std::size_t i = 0; i < 6; ++i) {
+                    compProcessedL[i] = sourceL[i] * compGain[i];
+                    compProcessedR[i] = sourceR[i] * compGain[i];
+                }
+            }
+
+            std::array<double, 6> limiterGain{};
+            if (useCoreDensity) {
+                // Public Podcast recipes keep Shape at zero across all Adapt values.
+                // Mode changes reset recovery state; other recipes retain history.
+                const bool skipShapeRecovery = preparedCoreRecipe_ && params.mode == Mode::PodcastLeveler && mbShape == 0.0;
+                std::array<double, 3> sourcePeak;
+                if (!skipShapeRecovery) {
+                    sourcePeak = {
+                        absmax2(sourceL[0], sourceR[0]) + 0.0000001,
+                        absmax2(sourceL[1], sourceR[1]) + 0.0000001,
+                        absmax2(sourceL[2], sourceR[2]) + 0.0000001
+                    };
+                    for (std::size_t i = 0; i < 3; ++i) {
+                        const double postPeak = absmax2(compProcessedL[i], compProcessedR[i]) + 0.0000001;
+                        shapeCompRatioBlock[i] = std::max(shapeCompRatioBlock[i], sourcePeak[i] / postPeak);
+                    }
+                    if (shapeRecoveryTick) {
+                        const std::array<double, 3> allowance{0.18, 0.18, 0.25};
+                        const std::array<double, 3> scale{0.55, 0.62, 0.18};
+                        const std::array<double, 3> cap{2.30, 2.45, 0.65};
+                        for (std::size_t i = 0; i < 3; ++i) {
+                            const double lossDb = std::max(0.0, linToDb(shapeCompRatioBlock[i]) - allowance[i]);
+                            const double targetDb = std::min(lossDb * scale[i], cap[i]) * mbShape;
+                            const double coefficient = targetDb < shapeCompRecoveryDb[i]
+                                ? shapeRecoveryReleaseBlock : shapeRecoveryAttackBlock;
+                            shapeCompRecoveryDb[i] += coefficient * (targetDb - shapeCompRecoveryDb[i]);
+                            compRecoveryGain[i] = dbToLin(shapeCompRecoveryDb[i]);
+                            shapeCompRatioBlock[i] = 1.0;
+                        }
+                    }
+                    for (std::size_t i = 0; i < 3; ++i) {
+                        compProcessedL[i] *= compRecoveryGain[i];
+                        compProcessedR[i] *= compRecoveryGain[i];
+                    }
+                }
+
+                std::array<double, 6> limiterProcessedL;
+                std::array<double, 6> limiterProcessedR;
+                // Blend the event limiter toward the serial compressor feed.
+                std::array<double, 6> eventBlendL;
+                std::array<double, 6> eventBlendR;
+                const bool fullAnchor = streamAnchorPeakControlWeight_ >= 1.0;
+                const bool noAnchor = streamAnchorPeakControlWeight_ <= 0.0;
+                if (!fullAnchor && !noAnchor) {
+                    for (std::size_t i = 0; i < 6; ++i) {
+                        eventBlendL[i] = sourceL[i]
+                            + (compProcessedL[i] - sourceL[i]) * streamAnchorPeakControlWeight_;
+                        eventBlendR[i] = sourceR[i]
+                            + (compProcessedR[i] - sourceR[i]) * streamAnchorPeakControlWeight_;
+                    }
+                }
+                const std::array<double, 6>& eventSourceL = fullAnchor ? compProcessedL : (noAnchor ? sourceL : eventBlendL);
+                const std::array<double, 6>& eventSourceR = fullAnchor ? compProcessedR : (noAnchor ? sourceR : eventBlendR);
+                for (std::size_t i = 0; i < 6; ++i) {
+                    limiterGain[i] = mbEvent[i].run(
+                        absmax2(eventSourceL[i], eventSourceR[i]),
+                        limiterWorkDb[i],
+                        limiterQuietThreshold[i],
+                        mbEventAttack,
+                        sampleRate * c39,
+                        mbEventMinimumRelease,
+                        mbEventMaximumRelease
+                    );
+                    limiterProcessedL[i] = eventSourceL[i] * limiterGain[i];
+                    limiterProcessedR[i] = eventSourceR[i] * limiterGain[i];
+                }
+                limiterProcessedL[3] *= mbPresencePost; limiterProcessedR[3] *= mbPresencePost;
+                limiterProcessedL[4] *= mbPresencePost; limiterProcessedR[4] *= mbPresencePost;
+                limiterProcessedL[5] *= mbBrilliancePost; limiterProcessedR[5] *= mbBrilliancePost;
+                for (std::size_t i = 0; i < 6; ++i) {
+                    const double knee = limiterClipKnee[i];
+                    const double invSpan = limiterClipInvSpan[i];
+                    const double amt = eventShaveMix[i];
+                    const double oneMinus = eventOneMinusShaveMix[i];
+                    limiterProcessedL[i] = limiterBandClipPre(limiterProcessedL[i], knee, invSpan, amt, oneMinus);
+                    limiterProcessedR[i] = limiterBandClipPre(limiterProcessedR[i], knee, invSpan, amt, oneMinus);
+                }
+
+                if (!skipShapeRecovery) {
+                    for (std::size_t i = 0; i < 3; ++i) {
+                        const double postPeak = absmax2(limiterProcessedL[i], limiterProcessedR[i]) + 0.0000001;
+                        shapeLimiterRatioBlock[i] = std::max(shapeLimiterRatioBlock[i], sourcePeak[i] / postPeak);
+                    }
+                    if (shapeRecoveryTick) {
+                        const std::array<double, 3> allowance{0.18, 0.18, 0.25};
+                        const std::array<double, 3> scale{0.62, 0.70, 0.20};
+                        const std::array<double, 3> cap{2.60, 2.75, 0.75};
+                        for (std::size_t i = 0; i < 3; ++i) {
+                            const double lossDb = std::max(0.0, linToDb(shapeLimiterRatioBlock[i]) - allowance[i]);
+                            const double targetDb = std::min(lossDb * scale[i], cap[i]) * mbShape;
+                            const double coefficient = targetDb < shapeLimiterRecoveryDb[i]
+                                ? shapeRecoveryReleaseBlock : shapeRecoveryAttackBlock;
+                            shapeLimiterRecoveryDb[i] += coefficient * (targetDb - shapeLimiterRecoveryDb[i]);
+                            limiterRecoveryGain[i] = dbToLin(shapeLimiterRecoveryDb[i]);
+                            shapeLimiterRatioBlock[i] = 1.0;
+                        }
+                    }
+                    for (std::size_t i = 0; i < 3; ++i) {
+                        limiterProcessedL[i] *= limiterRecoveryGain[i];
+                        limiterProcessedR[i] *= limiterRecoveryGain[i];
+                    }
+                }
+
+                for (std::size_t i = 0; i < 6; ++i) {
+                    limiterProcessedL[i] *= mbLimiterForkCalibrationGain;
+                    limiterProcessedR[i] *= mbLimiterForkCalibrationGain;
+                    pL[i] = compProcessedL[i] * mbCompKeep + limiterProcessedL[i] * mbCompLimiter;
+                    pR[i] = compProcessedR[i] * mbCompKeep + limiterProcessedR[i] * mbCompLimiter;
+                }
+
+                for (std::size_t i = 0; i < 6; ++i) {
+                    shapePowerAccum[i] += (pL[i] * pL[i] + pR[i] * pR[i]) * 0.5;
+                }
+                ++shapeBlockCounter;
+                if (shapeBlockCounter >= 32) {
+                    shapeBlockCounter = 0;
+                    for (std::size_t i = 0; i < 6; ++i) {
+                        shapeLevel[i] += shapeServoLevelBlock * (shapePowerAccum[i] * 0.03125 - shapeLevel[i]);
+                        shapePowerAccum[i] = 0.0;
+                    }
+                    const double referenceLevel = std::sqrt(std::max((shapeLevel[2] + shapeLevel[3]) * 0.5, 0.000000000001));
+                    std::array<double, 6> ratioDb{};
+                    for (std::size_t i = 0; i < 6; ++i) {
+                        ratioDb[i] = linToDb(std::sqrt(std::max(shapeLevel[i], 0.000000000001)) / referenceLevel);
+                    }
+                    const double presenceBiasDb = clamp(p042, -6.0, 6.0);
+                    const double brillianceBiasDb = clamp(p043, -6.0, 6.0);
+                    const std::array<double, 6> targetProfileDb{
+                        -1.8, -0.7, -0.3, 0.0,
+                        -2.2 + presenceBiasDb * 0.24,
+                        -4.6 + brillianceBiasDb * 0.26
+                    };
+                    std::array<double, 6> servoTargetDb{};
+                    servoTargetDb[0] = (clamp((targetProfileDb[0] - ratioDb[0]) * 0.34, -1.75, 2.40) + 2.5) * mbShape;
+                    servoTargetDb[1] = (clamp((targetProfileDb[1] - ratioDb[1]) * 0.36, -1.65, 2.55) + 0.9) * mbShape;
+                    servoTargetDb[2] = clamp((targetProfileDb[2] - ratioDb[2]) * 0.16, -0.60, 0.55) * mbShape;
+                    servoTargetDb[3] = clamp((targetProfileDb[3] - ratioDb[3]) * 0.10, -0.40, 0.40) * mbShape;
+                    servoTargetDb[4] = clamp((targetProfileDb[4] - ratioDb[4]) * 0.18, -1.10, 1.15) * shapeHighAmount;
+                    servoTargetDb[5] = clamp((targetProfileDb[5] - ratioDb[5]) * 0.18, -1.35, 1.35) * shapeHighAmount;
+                    // Stream: slow control of excessive treble, not more fast compression.
+                    if (independentStream) {
+                        servoTargetDb[4] -= clamp((ratioDb[4] - targetProfileDb[4]) * 0.45, 0.0, 2.0) * mbShape;
+                        servoTargetDb[5] -= clamp((ratioDb[5] - targetProfileDb[5]) * 0.50, 0.0, 3.0) * mbShape;
+                    }
+                    // Stream: measure genuine air loss, independently of the post-Density
+                    // spectral servo. Never restore a bright source merely because the
+                    // limiter has already made it darker. No upper-midrange makeup.
+                    if (streamToneMakeup) {
+                        for (std::size_t i = 0; i < streamToneLevel.size(); ++i) {
+                            streamToneLevel[i] += shapeServoLevelBlock * (streamTonePowerAccum[i] * 0.03125 - streamToneLevel[i]);
+                            streamTonePowerAccum[i] = 0.0;
+                        }
+                        // Preserve the bottom octave(s) after heavy density; do not boost bass-heavy material.
+                        if (streamToneLevel[0] > 9e-6 && streamToneLevel[3] > 1e-9) {
+                            const double bassRatioDb = 10.0 * std::log10(streamToneLevel[3] / streamToneLevel[0]);
+                            const double relativeLoss = bassRatioDb - ratioDb[0];
+                            const double bassGuard = clamp((18.0 - bassRatioDb) / 7.0, 0.0, 1.0);
+                            const double cutGuard = useFoundationGuard ? clamp((2.5 - std::max(foundationGuard.deepCutStateDb, foundationGuard.usefulCutStateDb)) / 2.0, 0.0, 1.0) : 1.0;
+                            const double boostGuard = useFoundationGuard ? clamp((3.0 - std::max(foundationGuard.deepBoostStateDb, foundationGuard.usefulBoostStateDb)) / 2.0, 0.0, 1.0) : 1.0;
+                            const double makeup = std::min(5.5, 1.15 * std::max(0.0, relativeLoss - (servoTargetDb[0] - (servoTargetDb[2] + servoTargetDb[3]) * 0.5)));
+                            servoTargetDb[0] += makeup * bassGuard * cutGuard * boostGuard * clamp(c37 / 6.0, 0.0, 1.0);
+                        }
+                        const double rawAirDb = 10.0 * std::log10(std::max(streamToneLevel[1], 1e-12) / std::max(streamToneLevel[0], 1e-12));
+                        const double forkGain = mbCompKeep + mbCompLimiter * mbLimiterForkCalibrationGain * mbBrilliancePost;
+                        const double lossDb = 10.0 * std::log10(std::max(streamToneLevel[2] * forkGain * forkGain, 1e-12) / std::max(shapeLevel[5], 1e-12));
+                        if (streamToneLevel[0] > 9e-6 && streamToneLevel[1] > 1e-9) {
+                            const double sourceGuard = clamp((6.0 - rawAirDb) / 6.0, 0.0, 1.0);
+                            const double postGuard = clamp((targetProfileDb[5] + 6.0 - ratioDb[5]) / 6.0, 0.0, 1.0);
+                            const double thresholdWeight = clamp(c37 / 6.0, 0.0, 1.0);
+                            const double airRecoveryScale = 0.95 + 0.40 * clamp((8.0 - c37) / 2.0, 0.0, 1.0);
+                            servoTargetDb[5] += std::min(6.5, std::max(0.0, lossDb) * airRecoveryScale) * sourceGuard * postGuard * thresholdWeight;
+                        }
+                    }
+                    // Approved strong speech restoration, progressively engaged by Adapt.
+                    if (podcastContour > 0.0) {
+                        if (referenceLevel > 0.003) {
+                            servoTargetDb[4] += podcastContour * clamp((-0.5 - ratioDb[4]) * 1.1, 0.0, 8.0);
+                            servoTargetDb[5] += podcastContour * clamp((-3.0 - ratioDb[5]) * 1.1, 0.0, 10.0);
+                        } else {
+                            servoTargetDb[4] = shapeServoDb[4];
+                            servoTargetDb[5] = shapeServoDb[5];
+                        }
+                    }
+                    for (std::size_t i = 0; i < 6; ++i) {
+                        shapeServoDb[i] += shapeServoGainBlock * (servoTargetDb[i] - shapeServoDb[i]);
+                        shapeServoGain[i] = dbToLin(shapeServoDb[i]);
+                    }
+                }
+                for (std::size_t i = 0; i < 6; ++i) {
+                    pL[i] *= shapeServoGain[i];
+                    pR[i] *= shapeServoGain[i];
+                }
+                pL[3] *= presenceEdgeRecoveryGain; pR[3] *= presenceEdgeRecoveryGain;
+                pL[4] *= presenceBodyRecoveryGain; pR[4] *= presenceBodyRecoveryGain;
+                pL[5] *= brillianceRecoveryGain; pR[5] *= brillianceRecoveryGain;
+                if (densityProtectionDriveGain != 1.0) {
+                    for (std::size_t i = 0; i < 6; ++i) {
+                        pL[i] *= densityProtectionDriveGain;
+                        pR[i] *= densityProtectionDriveGain;
+                    }
+                }
+            } else {
+                pL = compProcessedL;
+                pR = compProcessedR;
+            }
+            if (podcastContour > 0.0) {
+                pL[0] *= podcastLowMakeup[0]; pR[0] *= podcastLowMakeup[0];
+                pL[1] *= podcastLowMakeup[1]; pR[1] *= podcastLowMakeup[1];
+            }
+            if (activityTracking) {
+                if (useCoreDensity) {
+                    std::array<double, 6> blendedGain{};
+                    for (std::size_t i = 0; i < 6; ++i) {
+                        blendedGain[i] = compGain[i] * mbCompKeep + limiterGain[i] * mbCompLimiter;
+                    }
+                    currentDensityGain = *std::min_element(blendedGain.begin(), blendedGain.end());
+                } else {
+                    currentDensityGain = *std::min_element(compGain.begin(), compGain.end());
+                }
+            }
+            if constexpr (Analyze) {
+                if (useCoreDensity) {
+                    double minimumGain = std::numeric_limits<double>::max();
+                    for (std::size_t i = 0; i < 6; ++i) {
+                        minimumGain = std::min(
+                            minimumGain,
+                            compGain[i] * mbCompKeep + limiterGain[i] * mbCompLimiter);
+                    }
+                    analysis->sections[3].detectorGain = minimumGain;
+                } else {
+                    analysis->sections[3].detectorGain =
+                        *std::min_element(compGain.begin(), compGain.end());
+                }
             }
         }
         // Drive the detector from the current bands and apply its gain to the
@@ -2806,19 +3255,21 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
         if (effectiveSnubberLookahead > 0) {
             int read = snubWrite - effectiveSnubberLookahead;
             if (read < 0) read += snubBufferLength;
-            std::array<double, 6> delayedL{}, delayedR{};
-            for (std::size_t i = 0; i < 6; ++i) {
-                delayedL[i] = snubL[i][static_cast<std::size_t>(read)];
-                delayedR[i] = snubR[i][static_cast<std::size_t>(read)];
-                snubL[i][static_cast<std::size_t>(snubWrite)] = pL[i];
-                snubR[i][static_cast<std::size_t>(snubWrite)] = pR[i];
+            const auto rIdx = static_cast<std::size_t>(read);
+            const auto wIdx = static_cast<std::size_t>(snubWrite);
+            const SnubFrame delayed = snubBuf[rIdx];
+            SnubFrame& dst = snubBuf[wIdx];
+            dst.l = pL;
+            dst.r = pR;
+            pL = delayed.l;
+            pR = delayed.r;
+            if (outputTap == OutputTap::DensityDelta) {
+                densityDeltaReferenceL = densityRefBufL[rIdx];
+                densityDeltaReferenceR = densityRefBufR[rIdx];
             }
-            densityDeltaReferenceL = densityRefBufL[static_cast<std::size_t>(read)];
-            densityDeltaReferenceR = densityRefBufR[static_cast<std::size_t>(read)];
-            densityRefBufL[static_cast<std::size_t>(snubWrite)] = densityPreL;
-            densityRefBufR[static_cast<std::size_t>(snubWrite)] = densityPreR;
-            pL = delayedL; pR = delayedR;
-            snubWrite = (snubWrite + 1) % snubBufferLength;
+            densityRefBufL[wIdx] = densityPreL;
+            densityRefBufR[wIdx] = densityPreR;
+            snubWrite = (snubWrite + 1) & (snubBufferLength - 1);
         }
 
         if (upperSnubber > 0.0) {
@@ -2858,10 +3309,22 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
             const double th4 = std::max(ceiling * 0.105, std::min(ceiling * (0.46 - 0.07 * usAmt), slow4 * (1.36 - 0.22 * usAmt)));
             const double th5 = std::max(ceiling * 0.080, std::min(ceiling * (0.36 - 0.075 * usAmt), slow5 * (1.26 - 0.24 * usAmt)));
             const double th6 = std::max(ceiling * 0.060, std::min(ceiling * (0.30 - 0.060 * usAmt), slow6 * (1.18 - 0.18 * usAmt)));
-            pL[3] = purePeakRound(pL[3], th4, usAmt * ngate4 * 0.62, 0.42 + 0.10 * usAmt);
-            pR[3] = purePeakRound(pR[3], th4, usAmt * ngate4 * 0.62, 0.42 + 0.10 * usAmt);
-            pL[4] = purePeakRound(pL[4], th5, usAmt * ngate5 * 0.92, 0.48 + 0.14 * usAmt);
-            pR[4] = purePeakRound(pR[4], th5, usAmt * ngate5 * 0.92, 0.48 + 0.14 * usAmt);
+            auto roundPair = [](double& xL, double& xR, double th, double amt, double driveMul) noexcept {
+                if (amt <= 0.0) return;
+                const double d = driveMul / std::max(th, tiny);
+                const double invD = 1.0 / d;
+                const double lim = pi * 0.5;
+                if (xL != 0.0) {
+                    const double yL = fastSinHalfPi(clamp(xL * d, -lim, lim)) * invD;
+                    xL = xL * (1.0 - amt) + yL * amt;
+                }
+                if (xR != 0.0) {
+                    const double yR = fastSinHalfPi(clamp(xR * d, -lim, lim)) * invD;
+                    xR = xR * (1.0 - amt) + yR * amt;
+                }
+            };
+            roundPair(pL[3], pR[3], th4, usAmt * ngate4 * 0.62, 0.42 + 0.10 * usAmt);
+            roundPair(pL[4], pR[4], th5, usAmt * ngate5 * 0.92, 0.48 + 0.14 * usAmt);
             const double lim6Gain = ubLim6.linkedLimiter(lvl6, th6, upperSnubGainAttack, upperSnubGainRelease);
             const double tgain6 = 1.0 - usAmt * ngate6 * 0.62 * (1.0 - lim6Gain);
             pL[5] *= tgain6;
@@ -2873,9 +3336,9 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
             sumL += pL[i];
             sumR += pR[i];
         }
-        if (recombControl > 0.0) {
-            l = sumL + recombControl * (softClipKnee(sumL, recombClipThresh, recombClipKnee) - sumL);
-            r = sumR + recombControl * (softClipKnee(sumR, recombClipThresh, recombClipKnee) - sumR);
+        if (params.mode != Mode::StreamPolish && recombControl > 0.0) {
+            l = sumL + recombControl * (softClipKneeInv(sumL, recombClipThresh, recombClipInvKnee) - sumL);
+            r = sumR + recombControl * (softClipKneeInv(sumR, recombClipThresh, recombClipInvKnee) - sumR);
         } else {
             l = sumL;
             r = sumR;
@@ -2888,6 +3351,8 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
         }
         l *= densityOutputGain;
         r *= densityOutputGain;
+        // Stream replaces pre-makeup recombination clipping with output-referred feedback.
+        if (params.mode == Mode::StreamPolish) densityFeedbackClipper_.process(l, r);
         const double densityProcessedL = l;
         const double densityProcessedR = r;
         if (outputTap == OutputTap::DensityTestpoint)
@@ -2965,8 +3430,6 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
     constexpr double hybridShortFullMs = 0.60;
     constexpr double hybridLongFullMs = 1.50;
     constexpr double hybridLongZeroMs = 2.00;
-    const double hybridGuardRejectDb = std::max(
-        c32, c09 + 0.1);
 
     const double hybridWorkLimitNow = ceiling;
     const double hybridMakeupNow = finalThresholdDriveS;
@@ -2980,7 +3443,7 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
     double hybridCandidateNowL = l, hybridCandidateNowR = r;
     if (!peakOnlyFinalLimiter) {
         auto transfer = [&](double x) {
-            const double candidate = softClipKnee(softClipKnee(x, clipStage1, clipKnee1), clipStage2, clipKnee2);
+            const double candidate = softClipKneeInv(softClipKneeInv(x, clipStage1, clipInvKnee1), clipStage2, clipInvKnee2);
             // Bound attenuation in the configured L/R or M/S domain. Preserve
             // the existing transfer below the depth cap; the limiter owns excess.
             return std::copysign(std::max(std::abs(candidate), std::abs(x)*experimentalShaverMinimumGain_), x);
@@ -3000,34 +3463,44 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
     const double hybridDeltaNowR = hybridCandidateNowR - r;
 
     // Short-window burden guard for selective saturation.
-    const double hybridOldRefEnergy = hybridRefEnergy[static_cast<std::size_t>(hybridEnergyWrite)];
-    const double hybridOldDeltaEnergy = hybridDeltaEnergy[static_cast<std::size_t>(hybridEnergyWrite)];
-    hybridRefEnergySum -= hybridOldRefEnergy;
-    hybridDeltaEnergySum -= hybridOldDeltaEnergy;
+    const int energyCapacity = static_cast<int>(hybridRefEnergy.size());
+    int expiredEnergy = hybridEnergyWrite - hybridBurdenWindowSamples;
+    if (expiredEnergy < 0) expiredEnergy += energyCapacity;
+    if (hybridEnergyCount >= hybridBurdenWindowSamples) {
+        hybridRefEnergySum -= hybridRefEnergy[static_cast<std::size_t>(expiredEnergy)];
+        hybridDeltaEnergySum -= hybridDeltaEnergy[static_cast<std::size_t>(expiredEnergy)];
+    }
     const double hybridNewRefEnergy = l * l + r * r;
     const double hybridNewDeltaEnergy = hybridDeltaNowL * hybridDeltaNowL + hybridDeltaNowR * hybridDeltaNowR;
     hybridRefEnergy[static_cast<std::size_t>(hybridEnergyWrite)] = hybridNewRefEnergy;
     hybridDeltaEnergy[static_cast<std::size_t>(hybridEnergyWrite)] = hybridNewDeltaEnergy;
     hybridRefEnergySum += hybridNewRefEnergy;
     hybridDeltaEnergySum += hybridNewDeltaEnergy;
-    hybridEnergyWrite = (hybridEnergyWrite + 1) % hybridBurdenWindowSamples;
-    hybridEnergyCount = std::min(hybridEnergyCount + 1, hybridBurdenWindowSamples);
+    if (++hybridEnergyWrite == energyCapacity) hybridEnergyWrite = 0;
+    hybridEnergyCount = std::min(hybridEnergyCount + 1, energyCapacity);
 
-    const double hybridRefRms = std::sqrt(std::max(hybridRefEnergySum, 0.0)
-        / std::max(2.0 * static_cast<double>(hybridEnergyCount), 1.0));
+    const double hybridRefDenom = std::max(
+        2.0 * static_cast<double>(std::min(hybridEnergyCount, hybridBurdenWindowSamples)), 1.0);
+    const double hybridRefMeanSq = std::max(hybridRefEnergySum, 0.0) / hybridRefDenom;
     double hybridBurdenTarget = 1.0;
-    if (hybridRefRms >= dbToLin(-60.0)) {
+    if (hybridRefMeanSq >= hybridMinRefRmsSq) {
         const double hybridEnergyRatio = std::max(hybridDeltaEnergySum, 0.0)
             / std::max(hybridRefEnergySum, 1.0e-18);
-        const double hybridBurdenDb = hybridEnergyRatio > 1.0e-12
-            ? 4.342944819032518 * std::log(hybridEnergyRatio) : -120.0;
-        if (hybridBurdenDb >= hybridGuardRejectDb) {
+        if (hybridRatioShortcut && hybridEnergyRatio < hybridAcceptRatioSafe) {
+            hybridBurdenTarget = 1.0;
+        } else if (hybridRatioShortcut && hybridEnergyRatio > hybridRejectRatioSafe) {
             hybridBurdenTarget = 0.0;
-        } else if (hybridBurdenDb > c09) {
-            const double position = smoothstep01(
-                (hybridBurdenDb - c09)
-                / (hybridGuardRejectDb - c09));
-            hybridBurdenTarget = 1.0 - position;
+        } else {
+            const double hybridBurdenDb = hybridEnergyRatio > 1.0e-12
+                ? 4.342944819032518 * std::log(hybridEnergyRatio) : -120.0;
+            if (hybridBurdenDb >= hybridGuardRejectDb) {
+                hybridBurdenTarget = 0.0;
+            } else if (hybridBurdenDb > c09) {
+                const double position = smoothstep01(
+                    (hybridBurdenDb - c09)
+                    / (hybridGuardRejectDb - c09));
+                hybridBurdenTarget = 1.0 - position;
+            }
         }
     }
     hybridBurdenAccept = hybridBurdenTarget < hybridBurdenAccept
@@ -3076,6 +3549,7 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
                                                        hybridRawR[static_cast<std::size_t>(idx)]));
                 if (++idx == hybridHistoryLength) idx = 0;
             }
+            const double hybridRefRms = std::sqrt(hybridRefMeanSq);
             const double crestGate = smoothstep01(eventPeak / std::max(hybridRefRms, 1e-12) - 2.2);
             eventAccept *= 1.0 - earlyShaverCrestWeight_ * (1.0 - crestGate);
         }
@@ -3134,7 +3608,21 @@ std::pair<float, float> OptiLabCoreEngine::processSampleImpl(
         finalDeltaRefL *= alignedPostDrive; finalDeltaRefR *= alignedPostDrive;
         experimentalFinal_->process(l,r,finalDeltaRefL,finalDeltaRefR,finalControlGain);
         if (experimentalMetricsEnabled_) experimentalMetrics_.secondMinimumGain = std::min(experimentalMetrics_.secondMinimumGain, experimentalFinal_->appliedGain());
-        if (p080 == 1) { l = lpf15_1L.run(l); r = lpf15_1R.run(r); }
+        if (params.mode == Mode::PodcastLeveler && p080 <= 1) {
+            const double target = p080 == 1 ? 1.0 : 0.0;
+            if (podcastTopMix < target) {
+                podcastTopMix = std::min(target, podcastTopMix + podcastTopMixStep);
+                if (podcastTopMix > 1.0 - 1.0e-12) podcastTopMix = 1.0;
+            } else if (podcastTopMix > target) {
+                podcastTopMix = std::max(target, podcastTopMix - podcastTopMixStep);
+                if (podcastTopMix < 1.0e-12) podcastTopMix = 0.0;
+            }
+            if (podcastTopMix == 1.0) { l = lpf15_1L.run(l); r = lpf15_1R.run(r); }
+            else if (podcastTopMix > 0.0) {
+                l += (lpf15_1L.run(l) - l) * podcastTopMix;
+                r += (lpf15_1R.run(r) - r) * podcastTopMix;
+            }
+        } else if (p080 == 1) { l = lpf15_1L.run(l); r = lpf15_1R.run(r); }
         else if (p080 >= 2) { l = lpf15_2L.run(lpf15_1L.run(l)); r = lpf15_2R.run(lpf15_1R.run(r)); }
         if (fmDeemphasisAfter) { l = fmDeemphL.deemphasize(l, fmPreemphasisK); r = fmDeemphR.deemphasize(r, fmPreemphasisK); }
         l -= fcsResL.lp(l-hardLimit(l,fcsThreshSetting),fcsResidueA)*overshootAmt;

@@ -3,7 +3,9 @@
 #include "OptiLabCore.h"
 #include "OptiLabDenormalGuard.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <numbers>
 #include <string_view>
 #include <stdexcept>
 
@@ -664,13 +666,29 @@ static void applySmoothMaximumState(OptiLabCoreEngine::ParameterValues& m) {
     m["c13"] = 0.999;
 }
 
-bool isNonInterpolatedKey(std::string_view k) {
-    if (k == "p001" || k == "p002") return true;
-    // Private tuning retains its structural switching policy after leaving the public catalog.
-    if (OptiLabCoreEngine::isCoreInternalKey(k)) return true;
-    for (const auto& info : OptiLabCoreEngine::parameterInfo())
-        if (k == info.key) return info.integer || info.structural();
-    return false;
+constexpr int parameterNumber(std::string_view key) noexcept {
+    if (key.size() != 4 || key[0] != 'p') return -1;
+    int index = 0;
+    for (std::size_t i = 1; i < key.size(); ++i) {
+        if (key[i] < '0' || key[i] > '9') return -1;
+        index = index*10 + key[i]-'0';
+    }
+    return index;
+}
+
+bool isNonInterpolatedKey(std::string_view key) {
+    if (key == "p001" || key == "p002") return true;
+    if (!key.empty() && key.front() == 'c') return optilab_internal::contains(key);
+    static constexpr auto structural = [] {
+        std::array<bool, 1000> flags{};
+        for (const auto& info : optilab_parameters::catalog) {
+            const int index = parameterNumber(info.key);
+            if (index >= 0) flags[index] = info.integer || info.structural();
+        }
+        return flags;
+    }();
+    const int index = parameterNumber(key);
+    return index >= 0 && structural[index];
 }
 
 }
@@ -695,7 +713,7 @@ void OptiLabCore::prepare(double sampleRate) {
         throw std::invalid_argument("Unsupported OptiLab Core sample rate");
     prepared_=false;
     sampleRate_=sampleRate;
-    producer_.prepare(sampleRate_);
+    pipeline_.prepare(sampleRate_);
     rebuildEndpoints();
     const auto sameKeys = [](const Values& a, const Values& b) {
         if (a.size() != b.size()) return false;
@@ -711,12 +729,13 @@ void OptiLabCore::prepare(double sampleRate) {
         throw std::logic_error("OptiLab Core endpoint parameter sets do not match");
     }
     workingValues_ = stream_.low;
+    densityValues_ = stream_.low;
     // Enroll every key before activation; live updates only replace stored numbers.
     OptiLabCorePipeline::Parameters initial;
     initial.preset = OptiLabCorePipeline::Preset::StreamPolish;
     initial.overrideInputTrim = true;
     initial.parameterOverrides = workingValues_;
-    producer_.setParameters(initial);
+    pipeline_.setParameters(initial);
     prepared_=true;
     applyCurrentParameters();
     reset();
@@ -773,21 +792,19 @@ void OptiLabCore::interpolateInto(Values& dst,const Values& lo,const Values& hi,
         for(const auto& [key,lv]:lower) {
             if(key=="p001" || key=="p002") continue;
             const double hv=upper.at(key);
-            // Preserve the old trajectory below 90; the new segment only changes
+            // Below 90%, preserve the base trajectory; above it, change only
             // continuous tuning, with zero slope at both ends of the handoff.
             dst[key]=adapt<=90.0 && isNonInterpolatedKey(key)
                 ? (weight<0.72?lv:hv) : lv+(hv-lv)*weight;
         }
-        // Smooth: no automatic loudness drive. Preserve the authored transient tools.
-        dst["p033"] = 8.0 * smoothstep((adapt-50.0)/50.0);
-        dst["p035"] = 0.0;
-        dst["p037"] = 0.0;
-        dst["p052"] = 0.0;
-        dst["p069"] = 0.0;
-        // Compensate only the fixed linear attenuation of the parallel limiter fork.
-        const double blend = dst.at("p039")*0.01;
-        const double mix = blend*(0.85+0.15*blend);
-        dst["p053"] = -20.0*std::log10(1.0-mix+mix*std::pow(10.0,-1.5/20.0));
+        // Smooth controls brief upper-band peaks without the independent
+        // multiband limiter's sustained spectral reshaping or makeup gain.
+        dst["p033"] = 0.0;
+        const double shaping = smoothstep(clamp(adapt / 90.0, 0.0, 1.0));
+        dst["p050"] *= shaping;
+        for (const char* key : {"p035", "p037", "p039", "p040", "p041",
+                                "p052", "p053", "p069"})
+            dst[key] = 0.0;
         return;
     }
     const double normal = smoothstep(t);
@@ -807,19 +824,18 @@ void OptiLabCore::interpolateInto(Values& dst,const Values& lo,const Values& hi,
         if(adapt>50.0) {
             dst["c10"]=std::floor(100.0+50.0*smoothstep((adapt-50.0)/20.0)+0.5);
             dst["p053"]=podcastMiddle_.at("p053")+(hi.at("p053")-podcastMiddle_.at("p053"))
-                *smoothstep((adapt-70.0)/30.0);
+                *smoothstep((adapt-60.0)/40.0);
         }
         // Speech: LR4 two-band AGC and LR8 six-band Density at every setting.
         const double speechPush = smoothstep(adapt / 100.0);
         dst["c26"] = 2.0;
         dst["c22"] = 4.0;
         dst["p009"] = 25.0 + 40.0 * speechPush;
-        // Borrow mature 1.6 Stream Density characteristics gradually.
+        // Introduce speech Density progressively.
         dst["p040"] = 10.0 + 14.0 * speechPush;
         dst["p041"] = 5.8 + 4.2 * speechPush;
         dst["p052"] = 10.0 * speechPush;
-        // Preserve the tested 0/50/60/100 makeup anchors, but avoid the old
-        // 0.8 dB step at 60 now that Density stays LR8 throughout.
+        // Smooth the middle-range speech makeup.
         dst["p053"] += 0.8 * smoothstep((adapt - 50.0) / 10.0)
             * (1.0 - smoothstep((adapt - 80.0) / 20.0));
         return;
@@ -830,9 +846,7 @@ void OptiLabCore::interpolateInto(Values& dst,const Values& lo,const Values& hi,
         const double prep=smoothstep(clamp((adapt-70.0)/18.0,0.0,1.0));
         const double clean=smoothstep(clamp((adapt-70.0)/14.0,0.0,1.0));
         const double push=smoothstep(clamp((adapt-84.0)/16.0,0.0,1.0));
-        // As the late Final-threshold push begins, withdraw the earlier high-band
-        // sweetening so added loudness does not stack on top of Presence/Air.
-        // Reach neutral tone before the aggressive end of the threshold ramp.
+        // Withdraw high-band sweetening before the late loudness push.
         const double lateToneWithdraw=smoothstep(clamp((adapt-84.0)/6.0,0.0,1.0));
 
         auto cleanBy84 = [](std::string_view k) noexcept {
@@ -845,39 +859,34 @@ void OptiLabCore::interpolateInto(Values& dst,const Values& lo,const Values& hi,
         };
         auto pushAbove84 = [](std::string_view k) noexcept {
             if(k=="p035" || k=="p053") return true;
-            // Renamed private values keep their original late-Final grouping.
+            // Late Final controls.
             return (k >= "p062" && k <= "p079")
                 || k=="c02" || k=="c30" || k=="c11"
                 || k=="c34" || k=="c07" || k=="c21" || k=="c16"
                 || k=="c28" || k=="c09" || k=="c32" || k=="c13";
         };
 
-        for(const auto& [k,lv]:lo) {
-            auto mi=streamMature_.find(k);
-            const double mv=(mi==streamMature_.end()?lv:mi->second);
-            if(k=="p001" || k=="p002" || !OptiLabCoreEngine::isCoreValueSupported(k)) continue;
+        // Endpoint maps share the same sorted keys (checked in prepare).
+        auto mature = streamMature_.begin();
+        auto high = hi.begin();
+        for (const auto& [k, lv] : lo) {
+            const double mv = (mature++)->second;
+            const double hv = (high++)->second;
+            if (k == "p001" || k == "p002") continue;
+            const bool structural = isNonInterpolatedKey(k);
             double v;
-            if(isNonInterpolatedKey(k)) v=(foundation<0.72?lv:mv);
-            else v=lv+(mv-lv)*foundation;
-            dst[k]=v;
-        }
-        for(const auto& [k,mv]:streamMature_)
-            if(!lo.contains(k) && k!="p001" && k!="p002" && OptiLabCoreEngine::isCoreValueSupported(k))
-                dst[k]=mv;
-
-        if(adapt>70.0) {
-            for(const auto& [k,hv]:hi) {
-                if(k=="p001" || k=="p002" || !OptiLabCoreEngine::isCoreValueSupported(k)) continue;
-                const double mv=streamMature_.contains(k)?streamMature_.at(k):(dst.contains(k)?dst[k]:hv);
-                const double weight=cleanBy84(k)?clean:(pushAbove84(k)?push:prep);
-                if(isNonInterpolatedKey(k)) {
-                    // The late Final architecture changes as one controlled regime.
-                    // Switch it when the HF sweetening has fully withdrawn rather
-                    // than letting the old timing ride into the loudest late points.
-                    const bool lateFinalStructural = pushAbove84(k);
-                    dst[k]=(lateFinalStructural ? (adapt<90.0?mv:hv) : (weight<0.72?mv:hv));
-                } else dst[k]=mv+(hv-mv)*weight;
+            if (adapt <= 70.0) {
+                v = structural ? (foundation < 0.72 ? lv : mv) : lv + (mv-lv)*foundation;
+            } else {
+                const double weight = cleanBy84(k) ? clean : (pushAbove84(k) ? push : prep);
+                if (structural) {
+                    const bool lateFinal = pushAbove84(k);
+                    v = lateFinal ? (adapt < 90.0 ? mv : hv) : (weight < 0.72 ? mv : hv);
+                } else {
+                    v = mv + (hv-mv)*weight;
+                }
             }
+            dst[k] = v;
         }
 
         if(adapt>84.0) {
@@ -892,12 +901,7 @@ void OptiLabCore::interpolateInto(Values& dst,const Values& lo,const Values& hi,
                 dst[key]=streamMature_.at(key)+(hi.at(key)-streamMature_.at(key))*lateHandoff;
         }
 
-        // Once Stream Density switches from Classic Parallel to coherent LR4,
-        // use the clean 84%-Adapt *broadband* clipping policy.  Fade only
-        // recombination clipping and post-Density rounding before the structural
-        // switch.  Keep adjustable multiband clipping (p040), fixed band
-        // soft clipping, and every compression setting exactly as authored.
-        // The LR4 switch occurs when foundation >= 0.72 (~45.59% Adapt).
+        // Fade broadband clipping before the Classic-to-LR4 handoff.
         constexpr double streamLr4HandoffPct = 45.58981979630933;
         constexpr double clipFadeStartPct = 38.0;
         const double clipKeep = 1.0 - smoothstep(clamp(
@@ -906,21 +910,14 @@ void OptiLabCore::interpolateInto(Values& dst,const Values& lo,const Values& hi,
         for (const char* clipKey : {"p041", "p052"})
             dst[clipKey] *= clipKeep;
 
-        // Stream research: preserve the mature multiband clipping strength
-        // after its 70% anchor; do not reintroduce broadband clipping or
-        // modify Density drive/makeup, crossovers, compression, or Final.
-        // Continuity: 70% is authored p040=24; the previous 0..70 curve is kept.
+        // Hold multiband clipping at its mature strength.
         if (adapt > 70.0)
             dst["p040"] = streamMature_.at("p040");
 
-        // Spread bounded cut authority across the foundation range; Stream boost
-        // authority is derived independently by the engine (20..65%).
-        // Ease into the maximum in its quiet tail, then hold it through the
-        // late gain-staging trajectory. Ease both ends for live automation.
+        // Bass cut authority is independent of adaptive boost.
         dst["p032"] = 20.0 + 30.0*foundation;
 
-        // Start the second AGC increase after the LR4 handoff, preserving the
-        // existing 46% and 84% recipes and the upper endpoint.
+        // Smooth the second AGC increase over the middle range.
         if (adapt > 46.0 && adapt < 84.0) {
             const double agcWeight = smoothstep((adapt - 46.0) / 38.0);
             const double agcStart = 20.0 + 15.0 * smoothstep(46.0 / 50.0);
@@ -934,14 +931,12 @@ void OptiLabCore::interpolateInto(Values& dst,const Values& lo,const Values& hi,
         dst["c08"] = -17.0 + 3.0 * foundation + 4.0 * push;
         dst["c33"] = 14.0 + 4.0 * foundation;
         dst["c12"] = 14.0 + 4.0 * foundation + 6.0 * push;
-        // Permanent two-pole subsonic protection, not a 50 Hz bass cut.
+        // Split subsonic protection before AGC and after Bass.
         dst["p006"] = 1.0;
-        dst["c04"] = 14.0;
+        dst["c04"] = 30.0;
         dst["c29"] = 1.0;
 
-        // Stereo width completes its authored 100->150 climb by the halfway
-        // point instead of the 70% mark, then holds it: mature and high agree
-        // at 150, so the late trajectory is unchanged. Smooth for automation.
+        // Stereo width reaches its maximum at 50%.
         dst["p054"] = adapt <= 50.0
             ? 100.0 + 50.0*smoothstep(clamp(adapt/50.0, 0.0, 1.0))
             : 150.0;
@@ -949,15 +944,10 @@ void OptiLabCore::interpolateInto(Values& dst,const Values& lo,const Values& hi,
         // Preserve the gentle range, then remove extra broadband threshold drive.
         dst["p069"] = -0.4 * (1.0 - smoothstep((adapt - 50.0) / 20.0));
 
-        // Per-band transient shape recovery separates transients from notes.
-        // That is a quality mechanism rather than a character dial, so engage
-        // the authored maximum setting value across the whole ramp instead of
-        // only above 84%; the 100% endpoint is unchanged by this.
-        // Use the complete Shape range without changing crossover policy.
+        // Progressively separate transient and sustained band energy.
         dst["p036"] = 100.0 * smoothstep(clamp(adapt / 100.0, 0.0, 1.0));
         // Coordinate band thresholds, limiter blend and output makeup.
-        // Preserve the auditioned 84% and 90% recipes. Above 90%, add low-band
-        // relief, longer event release and bass clipping.
+        // Above 90%, add low-band relief, event release and bass clipping.
         const double upper = smoothstep((adapt - 90.0) / 10.0);
         if (adapt <= 46.0) {
             // Nominal net early gain, before the topology-specific trim.
@@ -965,8 +955,7 @@ void OptiLabCore::interpolateInto(Values& dst,const Values& lo,const Values& hi,
             dst["p053"] = net - 0.75 * std::max(dst.at("p048"), 0.0);
         } else if (adapt <= 84.0) {
             const double x = (adapt - 46.0) / 38.0;
-            // A modest eased-linear component distributes more useful movement
-            // at both ends without a step at either fixed anchor.
+            // Blend smoothstep with an eased linear ramp.
             const double edge = 0.15;
             const double easedLinear = x < edge ? x*x/(2*edge*(1-edge))
                 : x > 1-edge ? 1-(1-x)*(1-x)/(2*edge*(1-edge))
@@ -979,14 +968,12 @@ void OptiLabCore::interpolateInto(Values& dst,const Values& lo,const Values& hi,
                 const double entry = lo.at(key) + (streamMature_.at(key) - lo.at(key)) * entryFoundation;
                 dst[key] = entry + (hi.at(key) - entry) * thresholdWeight;
             }
-            // Transfer the old positive protection gain into post-Density makeup
-            // as clipping drive recedes, while ramping their combined nominal gain.
+            // Transfer protection drive into output makeup as thresholds fall.
             const double entryDrive = lo.at("p048") + (streamMature_.at("p048") - lo.at("p048")) * entryFoundation;
             const double entryMakeup = lo.at("p053") + (streamMature_.at("p053") - lo.at("p053")) * entryFoundation;
             const double entryNet = entryMakeup + 0.75 * std::max(entryDrive, 0.0);
             dst["p053"] = entryNet + (6.0 - entryNet) * thresholdWeight - 0.75 * std::max(dst.at("p048"), 0.0);
-            // Match the early 1.5 dB net anchor at 46%, then withdraw the
-            // correction by 84%. Keep the established arithmetic order.
+            // Preserve continuity with the lower-range gain.
             if (adapt < 84.0)
                 dst["p053"] += (1.5 - entryNet) * (1.0 - smoothstep(x));
         } else if (adapt > 84.0 && adapt <= 90.0) {
@@ -1004,17 +991,13 @@ void OptiLabCore::interpolateInto(Values& dst,const Values& lo,const Values& hi,
             dst["p034"] = dst.at("p034") + (20.0 - dst.at("p034")) * upper;
         }
         dst["p035"] += 5.6 * smoothstep(clamp((adapt - 86.0) / 14.0, 0.0, 1.0));
-        // The hotter Density feed makes the existing M/S shaver work harder.
-        // Keep its existing maximum-participation semantics, but progressively
-        // reserve broadband nonlinear work for genuinely difficult peaks.
-        // The 25% endpoint was audition-rendered against the unrestricted recipe.
+        // Reserve broadband nonlinear work for difficult peaks.
         const double middle = smoothstep((adapt - 46.0) / 38.0);
         const double shaverWithdrawal = adapt < 84.0
             ? smoothstep(14.0 / 30.0) * middle * (2.0 - middle)
             : smoothstep((adapt - 70.0) / 30.0);
         dst["c11"] *= 1.0 - 0.75 * shaverWithdrawal;
-        // Introduce Density drive before full compression authority so the
-        // transition out of the gentle AGC/rounding sound remains gradual.
+        // Introduce drive and compression gradually.
         if (adapt < 28.0) {
             const double densityRamp = smoothstep(adapt / 28.0);
             dst["p035"] *= densityRamp;
@@ -1028,20 +1011,10 @@ void OptiLabCore::interpolateInto(Values& dst,const Values& lo,const Values& hi,
             dst["c11"] *= 1.0 - 0.25 * smoothstep(adapt / 15.0)
                 * (1.0 - smoothstep((adapt - 46.0) / 38.0));
         }
-        // The Classic Parallel and LR4 recipes have different nominal
-        // recombination levels. Allow a small Classic-only trim before the
-        // existing structural switch; do not raise the LR4/midrange anchor.
-        if (adapt < streamLr4HandoffPct) {
-            dst["p053"] -= 0.35 * smoothstep((adapt - 24.0) / (streamLr4HandoffPct - 24.0));
-        }
-        // Recover only the net early headroom deficit, not the protection
-        // drive that already contributes ordinary gain. c40 is private.
+        // Calculate Final shaver headroom before Density makeup adjustments.
         dst["c40"] = clamp(-(dst.at("p053") + 0.75 * std::max(dst.at("p048"), 0.0)), 0.0, 4.5);
 
-        // Staged Stream timing and peak-control weights. The serial event
-        // source and Final shaver controls establish first; the low-band
-        // timing, lookahead and upstream makeup converge at 80%. Upstream
-        // makeup continues to rise above that point.
+        // Establish peak control before timing and makeup converge at 80%.
         const double anchorWeight = adapt <= 46.0 ? 0.0
             : adapt >= 80.0 ? 1.0
             : smoothstep((adapt - 46.0) / 34.0);
@@ -1050,18 +1023,24 @@ void OptiLabCore::interpolateInto(Values& dst,const Values& lo,const Values& hi,
             : smoothstep((adapt - 46.0) / 19.0);
         dst["c41"] = anchorWeight;
         dst["c42"] = anchorPeakControlWeight;
+        // Independent Density relief curve, preserving Adaptive Bass.
+        dst["c43"] = 3.0 * smoothstep((adapt - 5.0) / 20.0)
+            - 1.5 * smoothstep((adapt - 50.0) / 10.0)
+            + 1.5 * smoothstep((adapt - 60.0) / 10.0)
+            + 1.5 * smoothstep((adapt - 90.0) / 10.0);
+        dst["c44"] = smoothstep((adapt - 25.0) / 25.0);
+        // Retain gentle leveling through 30%; establish full downward authority by 80%.
+        dst["c45"] = smoothstep((adapt - 30.0) / 50.0);
         if (anchorWeight > 0.0 || anchorPeakControlWeight > 0.0) {
             const double anchorMakeup = adapt <= 80.0
                 ? 6.6 : 6.6 + 0.225 * (adapt - 80.0);
             const auto blendKey = [&](const char* key, double target, double weight) {
                 dst[key] = dst.at(key) + (target - dst.at(key)) * weight;
             };
-            // Peak-control character completes first. The limiter-fork mix
-            // is deliberately late: removing the compressor-parallel fork
-            // lowers sustained level, so it converges with the timing and
-            // upstream makeup instead of deepening the early reduction.
+            // Complete the peak-control blend before the limiter-fork handoff.
             if (anchorPeakControlWeight > 0.0) {
                 blendKey("c11", 100.0, anchorPeakControlWeight);
+                // Bound shaver delta energy below the classifier guard.
                 blendKey("c09", -6.0, anchorPeakControlWeight);
                 blendKey("c32", -12.0, anchorPeakControlWeight);
                 blendKey("c13", 0.999, anchorPeakControlWeight);
@@ -1073,17 +1052,34 @@ void OptiLabCore::interpolateInto(Values& dst,const Values& lo,const Values& hi,
             blendKey("c07", 2.02, anchorWeight);
             blendKey("p039", 100.0, anchorWeight);
             blendKey("p053", anchorMakeup, anchorWeight);
-            // The anchor keeps the approved 1.5 ms classifier window; the
-            // later structural window change belongs to the retired
-            // late-Final regime, not to the anchor.
+            // Retain the 1.5 ms classifier window.
             if (adapt > 80.0) dst["p003"] = 1.0;
         }
 
+        // Smooth nominal output through the two Stream handoffs.
+        {
+            const auto bump = [&](double start, double crest, double end) {
+                return smoothstep((adapt-start)/(crest-start)) * (1.0-smoothstep((adapt-crest)/(end-crest)));
+            };
+            dst["p053"] += 0.30 * bump(29.0,45.0,52.0) + 0.55 * bump(69.0,80.0,85.0);
+        }
+        // PurestDrive intensity; output gain is set independently by the engine.
+        dst["p021"] = 0.25 * (35.0 + 65.0 * smoothstep(adapt / 50.0));
+        if (adapt < 46.0) {
+            // Introduce Density gradually without changing shaver calibration.
+            const double w = smoothstep(adapt / 46.0);
+            for (const char* key : {"p039", "p042", "p043", "p044", "p052", "p035"})
+                dst[key] *= w;
+            // The existing handoff trim remains continuous at 46%.
+            const double handoffTrim = 0.30 * smoothstep((adapt-29.0)/16.0)
+                * (1.0-smoothstep((adapt-45.0)/7.0));
+            dst["p053"] = 0.5 + w - 0.75 * std::max(dst.at("p048"), 0.0) + handoffTrim;
+        }
         // Stream does not require the dedicated input phase rotator. The
         // crossover choice controls the remaining intentional phase response.
         dst["p004"] = 0.0;
-        // Keep low-frequency peaks out of the upper AGC detector.
-        dst["c26"] = 2.0;
+        // Complementary first-order AGC with asymmetric coupling.
+        dst["c26"] = 0.0;
         return;
     }
 
@@ -1103,54 +1099,78 @@ void OptiLabCore::interpolateInto(Values& dst,const Values& lo,const Values& hi,
 }
 void OptiLabCore::setParameters(const Parameters& p) {
     const auto previousMode = params_.mode;
+    const auto previousAdapt = params_.autoAdaptPct;
     params_=p;
     params_.mode=sanitizeMode(static_cast<int>(p.mode));
     params_.inputDriveDb=std::isfinite(p.inputDriveDb)?clamp(p.inputDriveDb,-18.0,18.0):0.0;
     params_.autoAdaptPct=std::isfinite(p.autoAdaptPct)?clamp(p.autoAdaptPct,0.0,100.0):0.0;
     if(prepared_) {
-        applyCurrentParameters();
+        // prepare() always builds a complete recipe. Input is applied separately.
+        if (previousMode == params_.mode && previousAdapt == params_.autoAdaptPct) {
+            pipeline_.applyPreparedRecipe(pipeline_.parameters().preset, workingValues_,
+                                          params_.inputDriveDb, params_.autoAdaptPct, true);
+        } else {
+            applyCurrentParameters();
+        }
         if(previousMode != params_.mode || !hasProcessed_) reset();
     }
 }
 
 void OptiLabCore::applyCurrentParameters() {
     const double t=params_.autoAdaptPct/100.0; Values& values=workingValues_; OptiLabCorePipeline::Preset base=OptiLabCorePipeline::Preset::StreamPolish;
-    if(params_.mode==Mode::StreamPolish) { interpolateInto(values,stream_.low,stream_.high,t,params_.autoAdaptPct,params_.mode); base=OptiLabCorePipeline::Preset::StreamPolish; }
+    if(params_.mode==Mode::StreamPolish) {
+        const double adapt = params_.autoAdaptPct;
+        interpolateInto(values, stream_.low, stream_.high, t, adapt, params_.mode);
+        if (adapt > 0.0 && adapt < 80.0) {
+            const double sine = std::sin(std::numbers::pi_v<double> * adapt / 80.0);
+            const double delay = sine * sine;
+            const double densityAdapt = adapt - 20.0 * delay;
+            interpolateInto(densityValues_, stream_.low, stream_.high,
+                            densityAdapt / 100.0, densityAdapt, params_.mode);
+            // Delay the Density recipe as a group; keep the other stage curves.
+            for (const char* key : {"p035", "p036", "p037", "p038", "p039", "p040", "p041",
+                                    "p042", "p043", "p044", "p048", "p049", "p050", "p052",
+                                    "p053", "c03", "c10", "c22", "c31", "c37", "c38", "c39",
+                                    "c41", "c42", "c43"})
+                values.at(key) = densityValues_.at(key);
+            values.at("p069") += 0.4 * delay;
+        }
+    }
     else if(params_.mode==Mode::PodcastLeveler) { interpolateInto(values,podcast_.low,podcast_.high,t,params_.autoAdaptPct,params_.mode); base=OptiLabCorePipeline::Preset::PodcastLeveler; }
     else { interpolateInto(values,smooth_.low,smooth_.high,t,params_.autoAdaptPct,params_.mode); base=OptiLabCorePipeline::Preset::SmoothBase; }
-    // User-requested M/S saturation: retain each recipe's transfer style,
+    // M/S saturation retains each recipe's transfer style,
     // but separate center and side before the nonlinear stages.
     const auto style = values.find("p062");
     if (style != values.end()) style->second = std::fmod(style->second, 4.0) + 4.0;
-    producer_.setPreparedParameters(base, values, params_.inputDriveDb);
+    pipeline_.applyPreparedRecipe(base, values, params_.inputDriveDb, params_.autoAdaptPct, true);
 }
 
 OptiLabCore::Activity OptiLabCore::activity() const noexcept {
-    auto a=producer_.activity(); Activity out; out.agcGain=a.agcGain; out.densityGain=a.densityGain; out.finalGain=a.finalGain; return out;
+    auto a=pipeline_.activity(); Activity out; out.agcGain=a.agcGain; out.densityGain=a.densityGain; out.finalGain=a.finalGain; return out;
 }
-void OptiLabCore::setActivityTracking(bool enabled) noexcept { producer_.setActivityTracking(enabled); }
+void OptiLabCore::setActivityTracking(bool enabled) noexcept { pipeline_.setActivityTracking(enabled); }
 std::size_t OptiLabCore::latencySamples() const noexcept {
     if (!prepared_) return 0;
-    return producer_.latencySamples();
+    return pipeline_.latencySamples();
 }
 void OptiLabCore::reset(){
     hasProcessed_=false;
     if (!prepared_) return;
-    producer_.reset();
+    pipeline_.reset();
 
 }
 std::pair<float,float> OptiLabCore::processSample(float l,float r){
     if (!prepared_) return {0.0f,0.0f};
     hasProcessed_=true;
-    return producer_.processSample(l,r);
+    return pipeline_.processSample(l,r);
 }
 std::pair<float,float> OptiLabCore::processSampleAnalyzed(float l, float r, OptiLabAnalysisFrame& analysis) {
     if (!prepared_) { analysis = {}; return {0.0f,0.0f}; }
     hasProcessed_ = true;
-    return producer_.processSampleAnalyzed(l, r, analysis);
+    return pipeline_.processSampleAnalyzed(l, r, analysis);
 }
 std::size_t OptiLabCore::sectionBoundaryLatency(int boundary) const noexcept {
-    return prepared_ ? producer_.boundaryLatency(boundary) : 0;
+    return prepared_ ? pipeline_.boundaryLatency(boundary) : 0;
 }
 void OptiLabCore::processPlanar(float* l,float* r,std::size_t n){
     if (!l) return;

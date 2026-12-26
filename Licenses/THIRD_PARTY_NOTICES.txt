@@ -1,11 +1,11 @@
-OptiLab Core 1.7.0 — Third-party notices
+OptiLab Core 2.0.0 — Third-party notices
 ========================================
 
 OptiLab Core's LICENSE covers Lanes Audio first-party material where no more specific license is stated. Third-party frameworks, SDKs, and wrapper support retain their own terms.
 
 1. JUCE 8.0.12
 ---------------
-JUCE is the framework used by the shared VST3/CLAP processor and editor. JUCE retains its own licensing terms and is not relicensed by Lanes Audio. See JUCE_NOTICE.txt.
+JUCE is the framework used by the shared VST3/CLAP processor and editor. JUCE retains its own licensing terms and is not relicensed by Lanes Audio. See JUCE_NOTICE.txt. Relative source links in JUCE_LICENSE.md refer to the pinned JUCE dependency tree, which is obtained separately by the build scripts.
 
 2. CLAP and CLAP/JUCE wrapper support
 -------------------------------------
@@ -13,7 +13,7 @@ The CLAP build uses pinned free-audio clap-juce-extensions plus its CLAP and cla
 
 3. foobar2000 SDK
 -----------------
-The foobar2000 component is built against the pinned foobar2000 SDK 2026-10-01. The installable .fb2k-component package carries the SDK's own sdk-license.txt as foobar2000-sdk-license.txt. The SDK is a third-party development dependency and is not relicensed by OptiLab Core.
+The foobar2000 component is built against the pinned foobar2000 SDK 2026-10-01. The installable .fb2k-component package carries the SDK's own sdk-license.txt. The SDK is a third-party development dependency and is not relicensed by OptiLab Core.
 
 DESIGN ACKNOWLEDGEMENT — x42 Digital Peak Limiter
 --------------------------------------------------
@@ -22,3 +22,8 @@ the x42 Digital Peak Limiter by Fons Adriaensen and Robin Gareus, discovered
 through chmaha's REAPER JSFX port. OptiLab Core does not include or distribute
 x42-DPL source code; this acknowledgement records design/research influence.
 The upstream x42-DPL project is licensed GPLv3 or later.
+
+4. Airwindows PurestDrive
+------------------------
+Stream polish incorporates the PurestDrive saturation algorithm by Chris Johnson (Airwindows), copyright (c) 2016 Airwindows. The original algorithm is MIT-licensed; see AIRWINDOWS_LICENSE.txt. Adapted to the native and JSFX processing paths without the original plugin wrapper, dither, or denormal noise injection. The Airwindows-derived portion retains its MIT terms.
+Source: https://github.com/airwindows/airwindows/blob/master/plugins/WinVST/PurestDrive/PurestDriveProc.cpp

@@ -1,6 +1,6 @@
 # Releasing OptiLab Core
 
-The maintainer has approved the 1.7.0 sound. Keep the tested DSP, native wrappers, accessible editor, parameter IDs and saved-state formats frozen unless a reproduced defect requires a correction. Release preparation is not publication. Windows native, macOS native and JSFX companion artifacts may be published independently.
+Version 2.0.0 builds on the December 14, 2026 listening candidate, with subsequent native efficiency work including the December 26 optimization. Validate the final candidate, not an earlier build. Keep the tested DSP, native wrappers, accessible editor, parameter IDs and saved-state formats frozen unless a reproduced defect requires a correction. Release preparation is not publication. Windows native, macOS native and JSFX companion artifacts may be published independently.
 
 ## Acceptance checklist
 

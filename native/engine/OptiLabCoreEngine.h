@@ -7,6 +7,7 @@
 #include "OptiLabStereoEnhancer.h"
 #include "OptiLabLookaheadEnvelope.h"
 #include "OptiLabUnifiedGainPlanner.h"
+#include "OptiLabFeedbackClipper.h"
 #include <memory>
 
 #include <array>
@@ -84,6 +85,7 @@ public:
     void setParameters(const Parameters& newParameters);
     // Internal prepared recipe: false rejects the entire malformed update.
     bool setPreparedParameters(Mode mode, const ParameterValues& values, double inputDriveDb, int presetIndex) noexcept;
+    bool setPreparedParameters(Mode mode, const ParameterValues& values, double inputDriveDb, int presetIndex, double autoAdaptPct) noexcept;
     void setParameterValue(std::string_view key, double value);
     bool setParameterValueRealtime(std::string_view key, double value) noexcept;
     bool setParameterValueRealtimeDeferred(std::string_view key, double value) noexcept;
@@ -107,6 +109,7 @@ public:
     void processInterleaved(float* samples, std::size_t frames, std::size_t channels);
 
 private:
+    friend struct OptiLabCoreBehaviorTests;
     std::unique_ptr<optilab_research::UnifiedGainPlanner> experimentalFinal_, experimentalTonal_;
     ExperimentalFinalMetrics experimentalMetrics_;
     bool experimentalMetricsEnabled_ = false;
@@ -159,9 +162,11 @@ private:
         double env = 0.0;
         double gain = 1.0;
 
-        double bandLimitPd(double det, double thresh, double attack, double relBase, double relSlow, double pdAmt);
+        double bandLimitPd(double det, double thresh, double invThresh25, double attack, double relBase, double relSlow, double pdAmt);
         double bandLimitPdSoft(double det, double thresh, double attack, double relBase, double relSlow,
                                double pdAmt, double ratio, double knee, double minGain);
+        double bandLimitPdSoftExp(double det, double thresh, double invThresh, double invThresh25, double attack, double relBase, double relSlow,
+                                  double pdAmt, double exponent, double knee, double minGain);
         double linkedLimiter(double det, double thresh, double attack, double release);
     };
 
@@ -183,12 +188,14 @@ private:
     struct SmoothRounder {
         double prevSat = 0.0;
         double run(double x, double amt);
+        double runPurestDrive(double x, double amt);
         void reset();
     };
 
     struct DcClipper {
         double dcZ = 0.0;
         double run(double x, double th, double amt, double kneeMul, double cancelAmt, double a);
+        double runPre(double x, double th, double invKnee, double amt, double cancelAmt, double a);
         void reset();
     };
 
@@ -212,6 +219,7 @@ private:
 
         void setLowpass(double freq, double q, double sampleRate);
         void setHighpass(double freq, double q, double sampleRate);
+        void setBandpass(double freq, double q, double sampleRate);
         void setAllpass(double freq, double q, double sampleRate);
         void setPeak(double freq, double q, double gainDb, double sampleRate);
         void setLowShelf(double freq, double slope, double gainDb, double sampleRate);
@@ -301,7 +309,9 @@ private:
     static double adaptiveBassCutCurve(double x);
     static double absmax2(double a, double b);
     static double softClipKnee(double x, double th, double kneeMul);
+    static double softClipKneeInv(double x, double th, double invKnee);
     static double limiterBandClip(double x, double limit, double amount, double soft);
+    static double limiterBandClipPre(double x, double knee, double invSpan, double amount, double oneMinusAmount);
     static double purePeakRound(double x, double th, double amt, double driveMul);
     static double hardLimit(double x, double ceiling);
     double hybridEventTonalCorrelation(std::int64_t nowAbs) const;
@@ -342,15 +352,26 @@ private:
     std::array<double, deliveryBufferLength> deliveryRefR{};
     std::array<double, deliveryBufferLength> deliveryRequired{};
     std::array<double, deliveryBufferLength> deliveryControlGain{};
-    std::array<double, deliveryDetectorTaps> deliveryHistL{};
-    std::array<double, deliveryDetectorTaps> deliveryHistR{};
-    std::array<double, deliveryDetectorTaps * deliveryDetectorPhases> deliveryCoeff{};
+    // Mirrored ring: newest sample through oldest form one contiguous span.
+    std::array<double, 2 * deliveryDetectorTaps> deliveryHistL{};
+    std::array<double, 2 * deliveryDetectorTaps> deliveryHistR{};
+    int deliveryHistoryHead = 0;
+    // O(1) amortized monotonic deque tracking max(|historyL[0..128]|, |historyR[0..128]|)
+    // for exact triangle-inequality pruning of the reconstruction FIR.
+    static constexpr int deliveryMaxDequeMask = 255;
+    std::array<std::uint64_t, deliveryMaxDequeMask + 1> deliveryMaxIdx{};
+    std::array<double, deliveryMaxDequeMask + 1> deliveryMaxVal{};
+    int deliveryMaxHead = 0;
+    int deliveryMaxTail = 0;
+    std::uint64_t deliveryMaxClock = 0;
     int deliveryWrite = 0;
     int deliveryLookaheadSamples = 0;
     int deliveryAnticipationSamples = 1;
+    double deliveryInvAnticipation = 1.0;
     double deliveryGain = 1.0;
     double deliveryRelease = 0.0;
     double deliveryTarget = 1.0;
+    double deliverySafeTarget = 1.0;
     // A nonzero countdown means the FIR history may contain a sample above
     // the conservative reconstruction bound. It never changes audio timing.
     double deliveryQuietLimit = 0.0;
@@ -392,7 +413,7 @@ private:
     std::vector<double> hybridDeltaEnergy = std::vector<double>(hybridBaseEnergyLength, 0.0);
     int hybridWrite = 0;
     int hybridEnergyWrite = 0;
-    int hybridEnergyCount = 0;
+    int hybridEnergyCount = 0; // Valid history at allocated capacity, not active window length.
     int hybridBurdenWindowSamples = 1;
     int hybridClassificationSamples = 0;
     int hybridLimiterLookaheadSamples = 0;
@@ -408,12 +429,19 @@ private:
     std::int64_t hybridOnset3 = -1000000000LL;
     double hybridRefEnergySum = 0.0;
     double hybridDeltaEnergySum = 0.0;
+    double hybridMinRefRmsSq = 1.0e-6;
     double hybridBurdenAccept = 1.0;
+    double hybridGuardRejectDb = -16.0;
+    double hybridAcceptRatioSafe = 0.0, hybridRejectRatioSafe = 0.0;
+    bool hybridRatioShortcut = false;
     double hybridBurdenAttack = 0.0;
     double hybridBurdenRelease = 0.0;
 
-    std::array<std::array<double, snubBufferLength>, 6> snubL{};
-    std::array<std::array<double, snubBufferLength>, 6> snubR{};
+    struct SnubFrame {
+        std::array<double, 6> l{};
+        std::array<double, 6> r{};
+    };
+    std::array<SnubFrame, snubBufferLength> snubBuf{};
     // Density Delta must compare two signals at the same point in time. The
     // six-band path can be delayed for the upper-band snubber lookahead, so
     // keep an equally delayed copy of the section input for the Delta null.
@@ -444,13 +472,15 @@ private:
     double densityOutputGain = 1.0;
     double mbClipMix = 0.0;
     bool useCoreDensity = false;
-    // Approved 80% Stream anchor authority carried from parameter
-    // preparation into the process loop (see c41/c42).
+    // Stream timing and peak-control weights (c41/c42).
     double streamAnchorWeight_ = 0.0;
     double streamAnchorPeakControlWeight_ = 0.0;
     double podcastContour = 0.0;
     std::array<double, 2> podcastLowMakeup{1.0, 1.0};
     double mbShape = 0.0;
+    friend class OptiLabCorePipeline;
+    bool publicSmoothRecipe_ = false;
+    bool preparedCoreRecipe_ = false;
     double shapeHighAmount = 0.0;
     // Optional Crossover-Aware Shape calibration for coherent LR4/LR8.
     // Native mode, serial crossovers, and Classic Parallel remain untouched.
@@ -466,6 +496,8 @@ private:
     double brillianceRecoveryGain = 1.0;
     std::array<double, 6> limiterWorkDb{};
     std::array<double, 6> limiterWork{};
+    std::array<double, 6> limiterClipKnee{};
+    std::array<double, 6> limiterClipInvSpan{};
     std::array<double, 6> limiterQuietThreshold{};
     double dcCancel = 0.0;
     double dc3Amt = 0.0;
@@ -474,6 +506,7 @@ private:
     double dc6Amt = 0.0;
     double overshootAmt = 0.0;
     double recombControl = 0.0;
+    optilab::FeedbackClipper densityFeedbackClipper_;
     double pdRelease = 0.0;
     double upperSnubber = 0.0;
     double gateReopenStrength = 0.0;
@@ -522,6 +555,10 @@ private:
     double agcGainAttack = 0.0;
     double agcRelease = 0.0;
     double agcReleaseSlow = 0.0;
+    double streamRecoverySlow = 0.0;
+    double streamAgcRefinementWeight = 0.0;
+    Biquad streamGateL, streamGateR;
+    std::array<double, 6> eventShaveMix{};
     double bandAttack = 0.0;
     double upperBandAttack = 0.0;
     double upperMidBandAttack = 0.0;
@@ -580,6 +617,17 @@ private:
     double b4Thresh = 0.0;
     double b5Thresh = 0.0;
     double b6Thresh = 0.0;
+    std::array<double, 6> bandInvThresh{};
+    std::array<double, 6> bandInvThresh25{};
+    double mbClipInvKnee = 1.0;
+    double recombClipInvKnee = 1.0;
+    double clipInvKnee1 = 1.0;
+    double clipInvKnee2 = 1.0;
+    std::array<double, 4> dcClipThresh{};
+    std::array<double, 4> dcClipInvKnee{};
+    std::array<double, 4> dcClipMix{};
+    std::array<double, 4> dcClipAmt{};
+    std::array<double, 6> eventOneMinusShaveMix{};
     double constDb2LinMinus62 = 0.0;
     double constDb2LinMinus36 = 0.0;
     double clipRef = 0.0;
@@ -682,8 +730,8 @@ private:
     BassClipper bassclipPreL, bassclipPreR;
     std::array<OnePole, 5> xbL, xbR;
     std::array<OnePole, 5> serialXbL, serialXbR;
-    optilab_crossover::CoherentLr4SixBand<Biquad> densityLr4L, densityLr4R;
-    optilab_crossover::CoherentLr8SixBand<Biquad> densityLr8L, densityLr8R;
+    optilab_crossover::CoherentLr4SixBandStereo densityLr4;
+    optilab_crossover::CoherentLr8SixBandStereo densityLr8;
     OnePole adaptTopAirHpL, adaptTopAirHpR;
     FmFilter fmPreL, fmPreR, fmDeemphL, fmDeemphR;
     PeakEnv adaptTopEdgeEnv, adaptTopProgEnv, adaptTopAirEnv;
@@ -704,5 +752,6 @@ private:
     SmoothRounder postXt2RoundL, postXt2RoundR;
     OnePole distLpfL, distLpfR;
     Biquad lpf15_1L, lpf15_1R, lpf15_2L, lpf15_2R;
+    double podcastTopMix = 0.0, podcastTopMixStep = 1.0;
     OnePole fcsResL, fcsResR;
 };

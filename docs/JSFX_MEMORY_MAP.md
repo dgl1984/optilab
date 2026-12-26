@@ -1,4 +1,4 @@
-# OptiLab Core JSFX memory map (1.7 cleanup candidate)
+# OptiLab Core JSFX memory map (2.0)
 
 Explicit EEL2 local-memory arrays use the following cell ranges. End addresses
 in this document are exclusive. Scalar variables and instance fields are
@@ -16,14 +16,12 @@ arithmetic check, not a runtime validation claim.
 | 60540 | 540 | LR8 left |
 | 61080 | 540 | LR8 right |
 | 61620 | 12 | Two six-band scratch arrays |
-| 1000000 | 8192 | Four final clip-follower rings of 2048 cells |
 | 1008192 | 24576 | Twelve snubber rings of 2048 cells |
 | 1040960 | 16384 | Two mastering lookahead rings of 8192 cells |
-| 3000000 | 85 | Previous coordinator values |
+| 3000000 | 88 | Previous coordinator values |
 | 4000000 | 78 | Phase allpass coefficients, history, frequencies, extra HP state |
-| 4100000 | 16384 | Eight clip-follower rings of 2048 cells |
 | 7000000 | 1152 | Nine endpoint tables of 128 cells (85 used per table) |
-| 7001152 | 512 | Four 128-cell coordinator arrays (flags, values, clean, push) |
+| 7001152 | 640 | Five 128-cell coordinator arrays (flags, values, clean, push, delayed Density values; up to 88 used cells each) |
 | 7100000 | 72 | Eight AGC split biquads of nine cells |
 | 7200000 | <=35568 | Tonal UnifiedGainPlanner |
 | 7300000 | <=35568 | Final UnifiedGainPlanner |
@@ -54,16 +52,15 @@ Hybrid exclusive end H = `100000 + 7*B + 2*E`. Delivery starts at H+256.
 | Offset from delivery base | Cells | Contents |
 |---:|---:|---|
 | 0 | 6144 | L/R delay and required gain, each 2048 |
-| 6144 | 258 | Two 129-tap detector histories |
-| 6402 | 2064 | 129 taps x 16 phases |
-| 8722 | 18 | Sustained gain history (after 256-cell gap) |
-| 8996 | 2048 | Gain anticipation shape (after 256-cell gap) |
+| 6144 | 516 | Two mirrored 129-tap detector histories |
+| 6660 | 2064 | 16 phases x 129 taps (phase-major) |
+| 8980 | 18 | Sustained gain history (after 256-cell gap) |
+| 9254 | 2048 | Gain anticipation shape (after 256-cell gap) |
+| 11558 | 128 | Non-unity gain counts per 16-cell block (after 256-cell gap) |
 
 At 768 kHz, B=46088 and E=30722. H=484060, delivery base=484316,
-and delivery exclusive end=495360. The next fixed arena starts at 1000000.
+and delivery exclusive end=496002. The next fixed arena starts at 1008192.
 At every supported lower rate the rate-dependent allocation is no larger.
-No arena overlaps. Five obsolete hybrid rings are removed (5*B cells). The former mode compensation and diagnostic reference
-rings (40960 cells total) are no longer used or cleared; remaining fixed
-addresses have not moved.
+No arena overlaps.
 
 The 256-cell gaps are reserved padding, not alignment to a 256-cell boundary.

@@ -143,7 +143,7 @@ WavData readWavFile(const std::string& path) {
     }
 
     if (channels == 0 || sampleRate == 0 || data.empty())
-        throw std::runtime_error("WAV is missing fmt or data chunk");
+        throw std::runtime_error("WAV has missing or invalid format information, or missing or empty audio data");
 
     WavData wav;
     wav.sampleRate = sampleRate;
@@ -225,4 +225,6 @@ void writeWavFile(const std::string& path, const WavData& wav) {
         out.write(reinterpret_cast<const char*>(wav.samples.data()), static_cast<std::streamsize>(dataSize));
         if (!out) throw std::runtime_error("Failed while writing WAV sample data");
     }
+    out.close();
+    if (!out) throw std::runtime_error("Failed while closing WAV file");
 }

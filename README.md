@@ -12,20 +12,22 @@ OptiLab Core is a free, accessible broadcast and mastering processor from Lanes 
 
 [**Published downloads**](https://github.com/dgl1984/optilab/releases) · [**Read the user guide**](docs/USER_GUIDE.md)
 
-## Version 1.7.0
+## Version 2.0.0
 
-The 1.7 native engine revises the final processing and the three mode recipes while keeping the familiar three-control interface. Stream develops toward stronger musical broadcast loudness, Podcast emphasizes automatic voice leveling and separated bands, and Smooth Limiter responds to input drive without automatic loudness makeup.
+Core has been extensively reworked since 1.6. Auto-Adapt coordinates the processing stages as their authority increases. The three controls are familiar, but the same values can produce a different sound and latency, especially in Podcast / Talk Radio.
 
-Version 1.7.0 returns to the original Auto-Adapt philosophy: progressively coordinated processing rather than a crossfade between separate effects. See the [current notes](RELEASE_NOTES.md), [change history](CHANGELOG.md), and [user guide](docs/USER_GUIDE.md).
+Back up your projects and presets, keep the previous version available, and review the sound and monitoring delay before upgrading. See the [release notes](RELEASE_NOTES.md) and [changelog](CHANGELOG.md).
 
 ## Formats
+
+These are the build targets. Check published downloads for release availability.
 
 | Format | Platform and status |
 |---|---|
 | VST3 and CLAP | Windows 64-bit |
 | Winamp-compatible DSP | Windows 32-bit |
 | foobar2000 | Windows 32-bit and 64-bit |
-| Audio Unit, VST3, CLAP | macOS 12 or later, universal Apple Silicon and Intel; see Mac availability notes |
+| Audio Unit, VST3, CLAP | Target: macOS 12 or later, universal Apple Silicon and Intel; see [Mac status](docs/MACOS.md) |
 | JSFX | REAPER companion; distributed separately from native builds |
 
 ## Modes and controls
@@ -36,7 +38,7 @@ Version 1.7.0 returns to the original Auto-Adapt philosophy: progressively coord
 
 **Smooth Limiter** is for already reasonably balanced material when you mainly want smooth loudness and peak control. It starts Input Drive at 0 dB and expects you to use Input Drive to decide how hard the material hits the limiter.
 
-All three native modes now finish through the same reconstruction-aware delivery limiter. The modes still sound different because the processing before that limiter is different; the final limiter itself is deliberately shared.
+All three modes share final peak protection, but differ in how they shape and control audio before it.
 
 Fresh instances start on **Stream polish**, with Input Drive at 0 dB and Auto-Adapt at 0%.
 
@@ -47,31 +49,26 @@ For practical guidance on the controls, the three voicings, and how Auto-Adapt c
 - **VST3:** copy the complete `OptiLab Core.vst3` bundle to your VST3 folder and rescan.
 - **CLAP:** copy `OptiLab Core.clap` to your CLAP folder and rescan. Read the [CLAP upgrade note](CHANGELOG.md#clap-upgrade-note) before replacing the 1.4 CLAP plugin.
 - **Winamp-compatible hosts:** copy `dsp_optilab_core.dll` to the host's DSP plugin folder. The classic DSP interface expects integer PCM, not 32-bit floating-point samples.
-- **foobar2000:** install `foo_optilab_core-1.7.0.fb2k-component` through **Preferences > Components**. The installer selects the appropriate architecture; do not copy the archive or a loose DLL into `user-components`.
-
-- **JSFX:** the included source ports the approved native engine and preserves existing slider/session meanings. See [JSFX notes and validation](docs/JSFX.md) for installation and compatibility details.
+- **foobar2000:** install `foo_optilab_core-2.0.0.fb2k-component` through **Preferences > Components**. The installer selects the appropriate architecture; do not copy the archive or a loose DLL into `user-components`.
+- **JSFX:** the included companion retains existing slider/session meanings, not the exact 1.6 sound. See [JSFX notes and validation](docs/JSFX.md) for installation and compatibility details.
 
 ## First use
 
-1. Insert Core on a stereo track or bus and start with **Stream polish**.
+1. Insert Core on a track or bus and start with **Stream polish**.
 2. Begin at 0 dB **Input Drive** and 0% **Auto-Adapt** while checking your source level.
 3. Raise Auto-Adapt gradually and compare at a similar listening level.
 4. Try Podcast / Talk Radio for consistent speech, or Smooth Limiter for material
    that mainly needs peak control. Each mode has its own fresh Input Drive default.
 
-The [user guide](docs/USER_GUIDE.md) walks from installation and finding your way around to the controls, each Mode, and what to listen for.
-Back up important projects and read the [CLAP upgrade note](CHANGELOG.md#clap-upgrade-note)
-before replacing an older installation.
-
 ## Accessibility
 
-The shared JUCE AU, VST3 and CLAP editor provides named controls, keyboard operation, visible focus, and exact value entry. Generic host parameter access remains available. See [keyboard and accessibility guidance](docs/CLAP_ACCESSIBILITY.md).
+The shared AU, VST3 and CLAP editor provides named controls, keyboard operation, visible focus, and exact value entry. Generic host parameter access remains available. See [keyboard and accessibility guidance](docs/CLAP_ACCESSIBILITY.md).
 
 Winamp-compatible hosts and foobar2000 use native Windows settings dialogs.
 
 ## Build from source
 
-See [Windows build instructions](docs/BUILDING.md) and [macOS build instructions](docs/MACOS.md). Run `BUILD_WINDOWS.bat` to build the new native Windows engine and stage verified native artifacts in `dist-native`. Run `bash BUILD_MACOS.sh` on a Mac to build the universal native formats. Neither installs anything automatically. The JSFX companion has a separate numerical and host validation procedure. Native Windows, Mac and companion downloads may be made available separately. See [TESTING.md](TESTING.md) for the public verification contract and the [release procedure](RELEASING.md) for validation and publication requirements.
+See [Windows build instructions](docs/BUILDING.md) and [macOS build instructions](docs/MACOS.md). Run `BUILD_WINDOWS.bat` to build the Windows native formats and stage verified native artifacts in `dist-native`. Run `bash BUILD_MACOS.sh` on a Mac to build the universal native formats. Neither installs anything automatically. The JSFX companion has a separate numerical and host validation procedure. Native Windows, Mac and companion downloads may be made available separately. See [TESTING.md](TESTING.md) for the public verification contract and the [release procedure](RELEASING.md) for validation and publication requirements.
 
 ## License and contact
 
@@ -80,4 +77,3 @@ See [LICENSE](LICENSE), [NOTICE](NOTICE), and [third-party notices](Licenses/THI
 Donations: https://paypal.me/dgl1984
 Contact: info@lanesaudio.com
 
-Download availability is determined by the published release assets, not by the formats present in the source tree.

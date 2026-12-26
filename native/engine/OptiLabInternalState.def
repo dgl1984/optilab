@@ -39,18 +39,14 @@ OP_INTERNAL(double, c39, 1.0, "c39", false, Hook::None, profileDefaults(1))
 // Early Stream peak-shaver headroom compensation (dB); default neutral.
 OP_INTERNAL(double, c40, 0.0, "c40", false, Hook::None, profileDefaults(0))
 
-// Approved Stream 80% anchor blend weight (private tuning; derived from
-// Auto-Adapt, never exposed or serialized). 0 keeps the released Stream
-// behavior on every affected cell; 1 is the approved 80% anchor state: the
-// existing Density compressor cells run 4x slower, the existing event
-// branch is driven serially from the compressor output, the existing event
-// shaver deepens from 35% to 75%, and the musical release is decoupled from
-// the Density threshold drive. No new stages, banks or lookahead.
+// Stream timing and upstream makeup blend.
 OP_INTERNAL(double, c41, 0.0, "c41", false, Hook::None, profileDefaults(0))
 
-// Approved Stream anchor peak-control weight (private tuning). Carries the
-// shaver/branch character (event shaver depth, serial event source, shaver
-// acceptance and guard thresholds, limiter-fork mix). It completes before
-// c41 so the anchor's density reduction establishes while the slower cell
-// timing and upstream makeup are still converging on the anchor.
+// Stream serial event feed and peak-control blend.
 OP_INTERNAL(double, c42, 0.0, "c42", false, Hook::None, profileDefaults(0))
+
+// Stream-only Density bass relief (dB) and AGC refinement weight.
+OP_INTERNAL(double, c43, 0.0, "c43", false, Hook::None, profileDefaults(0))
+OP_INTERNAL(double, c44, 0.0, "c44", false, Hook::None, profileDefaults(0))
+// Stream-only additional downward AGC authority (0..1).
+OP_INTERNAL(double, c45, 0.0, "c45", false, Hook::None, profileDefaults(0))

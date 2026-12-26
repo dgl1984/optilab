@@ -20,7 +20,7 @@ cmake -S native -B "$BUILD" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
   '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64' -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
 cmake --build "$BUILD" --config Release --parallel "$(sysctl -n hw.ncpu)"
 ctest --test-dir "$BUILD" -C Release --output-on-failure
-grep -Fqx 'OPTILAB_NATIVE_ENGINE_REVISION:INTERNAL=1.7' "$BUILD/CMakeCache.txt"
+grep -Fqx 'OPTILAB_NATIVE_ENGINE_REVISION:INTERNAL=2.0' "$BUILD/CMakeCache.txt"
 for format in AU VST3 CLAP; do
   case "$format" in AU) suffix=component;; VST3) suffix=vst3;; CLAP) suffix=clap;; esac
   lipo "$BUILD/OptiLabCoreJuce_artefacts/Release/$format/OptiLab Core.$suffix/Contents/MacOS/OptiLab Core" -verify_arch arm64 x86_64
