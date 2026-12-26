@@ -1,0 +1,38 @@
+name: Stage OptiLab Core 2.0.0 draft
+
+on:
+  push:
+    branches: [release-control/core-2.0.0]
+    paths: ['.github/workflows/core-release-staging.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  draft:
+    if: github.event.head_commit.message == 'Stage OptiLab Core 2.0.0 release draft (no publication)'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: v2.0.0
+      TARGET: cce74a4b7cfa2445da9f463fc23f90e27e6f74bf
+    steps:
+      - uses: actions/checkout@v6
+      - name: Create or verify unpublished release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REPOSITORY" != "dgl1984/optilab" ]]; then exit 1; fi
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          n=$(jq --arg tag "$TAG" '[.[] | select(.tag_name == $tag)] | length' "$RUNNER_TEMP/releases.json")
+          if [[ "$n" == 0 ]]; then
+            cp RELEASE_NOTES.md "$RUNNER_TEMP/release-notes.md"
+            printf '\n## Downloads\n\nThe Windows ZIP contains VST3, CLAP, Winamp DSP and the dual-architecture foobar2000 component. Source is available separately. macOS and JSFX distribution are subject to their own validation and acceptance.\n' >> "$RUNNER_TEMP/release-notes.md"
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$TARGET" --title "OptiLab Core 2.0.0" --notes-file "$RUNNER_TEMP/release-notes.md" --draft >/dev/null
+          elif [[ "$n" != 1 ]]; then
+            echo "Unexpected number of releases for tag."; exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          jq -e --arg tag "$TAG" --arg target "$TARGET" '[.[] | select(.tag_name == $tag and .draft == true and .target_commitish == $target)] | length == 1' "$RUNNER_TEMP/releases.json" >/dev/null
+          echo "Verified OptiLab Core 2.0.0 is a draft at the expected source commit. Nothing published."
