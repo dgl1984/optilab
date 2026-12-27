@@ -11,6 +11,11 @@ if (CMAKE_HOST_APPLE)
 endif()
 
 project(optilab_core VERSION 2.0.0 LANGUAGES C CXX)
+
+# Keep intermediate rounding consistent between the reference and optimized paths.
+if(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX,OBJCXX>:-ffp-contract=off>")
+endif()
 include(CTest)
 
 set(CMAKE_CXX_STANDARD 20)
