@@ -1,4 +1,4 @@
-name: Verify OptiLab Core 2.0.0 draft
+name: Publish approved OptiLab Core 2.0.0
 on:
   push:
     branches: [release-control/core-2.0.0]
@@ -6,17 +6,42 @@ on:
 permissions:
   contents: write
 jobs:
-  verify:
-    if: github.event.head_commit.message == 'Verify OptiLab Core 2.0.0 draft (no publication)'
+  publish:
+    if: github.event.head_commit.message == 'Publish approved OptiLab Core 2.0.0 Windows and source'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
       GH_TOKEN: ${{ github.token }}
+      REPO: dgl1984/optilab
+      TARGET: cce74a4b7cfa2445da9f463fc23f90e27e6f74bf
+      RELEASE_ID: '498923691'
     steps:
-      - name: Verify draft by exact release ID
+      - name: Verify and publish exactly the approved release
         shell: bash
         run: |
           set -euo pipefail
-          gh api "repos/dgl1984/optilab/releases/498923691" --jq '{id, tag_name, target_commitish, draft, assets: [.assets[] | .name]}' > "$RUNNER_TEMP/draft.json"
-          jq -e --arg target "cce74a4b7cfa2445da9f463fc23f90e27e6f74bf" '.id == 498923691 and .tag_name == "v2.0.0" and .target_commitish == $target and .draft == true' "$RUNNER_TEMP/draft.json" >/dev/null
-          echo 'Draft verified. No publication performed.'
+          test "$(gh api "repos/$REPO/git/ref/heads/main" --jq .object.sha)" = "$TARGET"
+          gh api "repos/$REPO/releases/$RELEASE_ID" > "$RUNNER_TEMP/release.json"
+          jq -e --arg target "$TARGET" '
+            .id == 498923691 and .tag_name == "v2.0.0" and .target_commitish == $target and .draft == true and
+            ([.assets[] | {name, size, digest}] | sort_by(.name)) == ([
+              {"name":"OptiLab-Core-2.0.0-Source.zip","size":307951,"digest":"sha256:9c2578f539aa94bb0a975f4ecab43ef7a28d53b92a042303afe6ff2d4c5e6047"},
+              {"name":"OptiLab-Core-2.0.0-Windows.zip","size":6057889,"digest":"sha256:bfda0d3a538efff49414b273845e27a74e07fa604fe555e335a14a886a4735cc"},
+              {"name":"SHA256SUMS.txt","size":193,"digest":"sha256:c4c9b7354543f7cb218d41cdfc5f764ff784e70afd18b418d83a39761a576476"}
+            ] | sort_by(.name))' "$RUNNER_TEMP/release.json" >/dev/null
+          if gh api "repos/$REPO/git/ref/tags/v2.0.0" > "$RUNNER_TEMP/tag.json" 2>/dev/null; then
+            test "$(jq -r .object.sha "$RUNNER_TEMP/tag.json")" = "$TARGET"
+          else
+            gh api --method POST "repos/$REPO/git/refs" -f ref=refs/tags/v2.0.0 -f sha="$TARGET" >/dev/null
+          fi
+          test "$(gh api "repos/$REPO/git/ref/tags/v2.0.0" --jq .object.sha)" = "$TARGET"
+          gh api --method PATCH "repos/$REPO/releases/$RELEASE_ID" -F draft=false -F prerelease=false -f make_latest=true > "$RUNNER_TEMP/published.json"
+          jq -e '.draft == false and .prerelease == false and .tag_name == "v2.0.0" and .id == 498923691' "$RUNNER_TEMP/published.json" >/dev/null
+          jq -r .html_url "$RUNNER_TEMP/published.json"
+      - name: Remove only the superseded unpublished 1.7 draft
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPO/releases/466302049" > "$RUNNER_TEMP/old-draft.json"
+          jq -e '.id == 466302049 and .draft == true and .tag_name == "v1.7.0"' "$RUNNER_TEMP/old-draft.json" >/dev/null
+          gh api --method DELETE "repos/$REPO/releases/466302049"
