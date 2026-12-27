@@ -21,13 +21,17 @@ This guide covers installation, keyboard access and how to use each Mode.
 
 ### Install the format your host uses
 
-Check the published downloads for the formats available for your system. VST3 and CLAP are 64-bit on Windows; Winamp-compatible DSPs are 32-bit and use integer PCM. The foobar2000 component includes both 32-bit and 64-bit versions. For Apple Silicon and Intel Macs (macOS 12 or later), see [Mac build and installation status](MACOS.md). The REAPER JSFX companion is distributed separately from native builds.
+[**Download OptiLab Core 2.0.0 for Windows**](https://github.com/dgl1984/optilab/releases/download/v2.0.0/OptiLab-Core-2.0.0-Windows.zip)
+
+The Windows ZIP includes 64-bit VST3 and CLAP, 32-bit Winamp DSP (integer PCM only), and one foobar2000 component for both 32-bit and 64-bit hosts.
+
+The macOS build is pending validation. The REAPER JSFX is included in the source package and awaits separate release validation. See [macOS status](MACOS.md).
 
 - **VST3:** copy the complete `OptiLab Core.vst3` bundle into your host's VST3 location, normally `C:\Program Files\Common Files\VST3`, then rescan. Keep the bundle together.
 - **CLAP:** copy `OptiLab Core.clap` into your host's CLAP location, such as `%LOCALAPPDATA%\Programs\Common\CLAP`, then rescan. If you are replacing the pre-1.5 CLAP, read the [upgrade note](../CHANGELOG.md#clap-upgrade-note) first.
 - **Winamp-compatible DSP:** close the host, copy `dsp_optilab_core.dll` into its DSP plugin folder, restart it, and select OptiLab Core in its DSP settings. The folder depends on the host.
 - **foobar2000:** install `foo_optilab_core-2.0.0.fb2k-component` through **Preferences > Components**, restart when prompted, then add OptiLab Core under **Preferences > Playback > DSP Manager**. Do not unpack the component and copy a DLL manually.
-- **JSFX (separate from native-only staging):** in REAPER, choose **Options > Show REAPER resource path in explorer/finder**, copy `Effects/optilab_core.jsfx` into that directory's `Effects` folder, then find Core in the FX browser. See the [JSFX notes](JSFX.md) for saved-session differences.
+- **JSFX (source package only):** in REAPER, choose **Options > Show REAPER resource path in explorer/finder**, copy `Effects/optilab_core.jsfx` into that directory's `Effects` folder, then find Core in the FX browser. See the [JSFX notes](JSFX.md) for saved-session differences.
 
 ### Your first listen
 
@@ -213,5 +217,7 @@ So it would be misleading to say AI merely typed Derek's design, and it would be
 That is the version I think gives everybody the right amount of credit.
 
 ## Acknowledgments
+
+Thank you to [Gianluca Apollaro](https://github.com/GianlucaApollaro) for profiling and optimizing the native processor, Victor Tsaran for his accessibility and macOS work, and [Nick Giannak III](https://github.com/Nick6489) for his work on foobar2000 integration and packaging.
 
 Special thanks to Chris Johnson of [Airwindows](https://www.airwindows.com/), whose PurestDrive algorithm contributes to OptiLab Core's transparent peak control in Stream polish. His work demonstrates how thoughtful, computationally efficient DSP can achieve remarkably musical results. The Airwindows-derived code is used under the MIT license.

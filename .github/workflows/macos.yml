@@ -1,8 +1,10 @@
-name: macOS 2.0 Candidate
+name: macOS native build
 
 on:
   push:
-    branches: [candidate/core-2.0-optimized]
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
