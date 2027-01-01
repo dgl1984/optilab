@@ -23,6 +23,9 @@ void require(bool condition, const char* message) {
 void testAccessibleEditor() {
     OptiLabCoreAudioProcessor processor;
     std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());
+    // JUCE creates accessibility handlers only when a native peer exists.
+    editor->addToDesktop(juce::ComponentPeer::windowIsTemporary);
+    require(editor->getWindowHandle() != nullptr, "Missing native editor peer");
     auto control = [&](const juce::String& name) -> juce::Component& {
         for (auto* child : editor->getChildren())
             if (child->getName() == name) return *child;
@@ -34,7 +37,8 @@ void testAccessibleEditor() {
         require(c.isVisible() && c.getWantsKeyboardFocus() && c.getExplicitFocusOrder() == ++order,
                 "Incorrect keyboard order");
         auto* handler = c.getAccessibilityHandler();
-        require(handler && handler->getTitle() == name, "Incorrect accessible control name");
+        if (!handler || handler->getTitle() != name)
+            throw std::runtime_error(std::string("Missing accessible name for ") + name);
     }
     auto& mode = control("Mode");
     require(mode.keyPressed(juce::KeyPress(juce::KeyPress::endKey))
