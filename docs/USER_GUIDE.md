@@ -25,7 +25,9 @@ This guide covers installation, keyboard access and how to use each Mode.
 
 The Windows ZIP includes 64-bit VST3 and CLAP, 32-bit Winamp DSP (integer PCM only), and one foobar2000 component for both 32-bit and 64-bit hosts.
 
-The macOS build is pending validation. The REAPER JSFX is included in the source package and awaits separate release validation. See [macOS status](MACOS.md).
+The Mac development build includes Audio Unit, VST3 and CLAP for Apple Silicon and Intel Macs running macOS 12 or later. The installer is unsigned and hasn't been notarized. We haven't tested it in a Mac DAW or with VoiceOver yet.
+
+The REAPER JSFX is included in the source package and awaits separate release validation. See [macOS status](MACOS.md).
 
 - **VST3:** copy the complete `OptiLab Core.vst3` bundle into your host's VST3 location, normally `C:\Program Files\Common Files\VST3`, then rescan. Keep the bundle together.
 - **CLAP:** copy `OptiLab Core.clap` into your host's CLAP location, such as `%LOCALAPPDATA%\Programs\Common\CLAP`, then rescan. If you are replacing the pre-1.5 CLAP, read the [upgrade note](../CHANGELOG.md#clap-upgrade-note) first.

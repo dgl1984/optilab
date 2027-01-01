@@ -2,13 +2,15 @@
 
 OptiLab Core is a free, accessible broadcast and mastering processor from Lanes Audio. Choose a **Mode**, decide how hard to feed it with **Input Drive**, and turn **Auto-Adapt** until the result is where you want it. There is no magic percentage that is right for every recording.
 
-[**Download OptiLab Core 2.0.0 for Windows**](https://github.com/dgl1984/optilab/releases/download/v2.0.0/OptiLab-Core-2.0.0-Windows.zip) | [User guide](docs/USER_GUIDE.md) | [All releases](https://github.com/dgl1984/optilab/releases)
+[**Download OptiLab Core 2.0.0 for Windows**](https://github.com/dgl1984/optilab/releases/download/v2.0.0/OptiLab-Core-2.0.0-Windows.zip) | [**Download the Mac development build**](https://github.com/dgl1984/optilab/releases/download/v2.0.0/OptiLab-Core-2.0.0-macOS-Universal-Development.dmg) | [User guide](docs/USER_GUIDE.md) | [All releases](https://github.com/dgl1984/optilab/releases)
 
 ## Available formats
 
 The Windows ZIP includes 64-bit VST3 and CLAP, 32-bit Winamp DSP, and one foobar2000 component for both 32-bit and 64-bit hosts.
 
-The macOS build is pending validation. The REAPER JSFX is included in the source package and awaits separate release validation.
+The Mac development build includes Audio Unit, VST3 and CLAP for Apple Silicon and Intel Macs running macOS 12 or later. The installer is unsigned and hasn't been notarized. We haven't tested it in a Mac DAW or with VoiceOver yet.
+
+The REAPER JSFX is included in the source package and awaits separate release validation.
 
 ## Upgrading from 1.6
 

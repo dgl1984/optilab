@@ -1,6 +1,8 @@
 # OptiLab Core on macOS
 
-OptiLab Core targets universal AU, VST3 and CLAP on Apple Silicon and Intel (macOS 12 or later). The existing accessible editor and host identities are preserved. A prior development build reported passing native tests and both executable slices. That is not a 2.0 build or host acceptance result. Rebuild and complete the Mac release checks before publication.
+The Mac development build includes Audio Unit, VST3 and CLAP for Apple Silicon and Intel Macs running macOS 12 or later. The installer is unsigned and hasn't been notarized. We haven't tested it in a Mac DAW or with VoiceOver yet.
+
+[Download the Mac build](https://github.com/dgl1984/optilab/releases/tag/v2.0.0). The [Mac checks](https://github.com/dgl1984/optilab/actions/runs/53203652139) verified both architecture slices and tested the installed AU, VST3 and CLAP. The editor tests cover accessible names, control order, values and exact entry. The CLAP validator warned that the wrapper reported success on random state data. Core ignores data without a valid state header.
 
 ## Build
 
