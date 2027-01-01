@@ -20,6 +20,62 @@ void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
 
+void testAccessibleEditor() {
+    OptiLabCoreAudioProcessor processor;
+    std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());
+    auto control = [&](const juce::String& name) -> juce::Component& {
+        for (auto* child : editor->getChildren())
+            if (child->getName() == name) return *child;
+        throw std::runtime_error("Missing editor control: " + name.toStdString());
+    };
+    int order = 0;
+    for (const auto* name : {"Mode", "Input Drive", "Auto-Adapt"}) {
+        auto& c = control(name);
+        require(c.isVisible() && c.getWantsKeyboardFocus() && c.getExplicitFocusOrder() == ++order,
+                "Incorrect keyboard order");
+        auto* handler = c.getAccessibilityHandler();
+        require(handler && handler->getTitle() == name, "Incorrect accessible control name");
+    }
+    auto& mode = control("Mode");
+    require(mode.keyPressed(juce::KeyPress(juce::KeyPress::endKey))
+            && processor.state().getRawParameterValue("mode")->load() == 2.0f,
+            "Mode End did not select the last mode");
+
+    auto exercise = [&](const juce::String& name, const char* id, const char* spoken,
+                        double initial, const char* exact, double expected) {
+        auto& slider = control(name);
+        auto& field = dynamic_cast<juce::TextEditor&>(control("Exact " + name + " value"));
+        auto* handler = slider.getAccessibilityHandler();
+        require(handler && handler->getRole() == juce::AccessibilityRole::slider, "Missing slider role");
+        auto* value = handler->getValueInterface();
+        require(value && !value->isReadOnly(), "Slider unavailable to assistive technology");
+        const auto check = [&](double target) {
+            auto* current = slider.getAccessibilityHandler();
+            require(current && current->getValueInterface()
+                    && std::abs(current->getValueInterface()->getCurrentValue() - target) < 0.001
+                    && std::abs(processor.state().getRawParameterValue(id)->load() - target) < 0.001,
+                    "Accessible value and host parameter disagree");
+        };
+        value->setValueAsString(spoken);
+        check(initial);
+        require(value->getCurrentValueAsString() == spoken, "Missing units or incorrect value");
+        value->setValueAsString("4oops");
+        check(initial);
+        for (bool apply : {false, true}) {
+            require(slider.keyPressed(juce::KeyPress(apply ? juce::KeyPress::returnKey : juce::KeyPress::F2Key))
+                    && field.isVisible() && !slider.isVisible(), "Exact entry did not open");
+            auto* entry = field.getAccessibilityHandler();
+            require(entry && entry->getTitle() == field.getName(), "Missing accessible entry name");
+            field.setText(exact, false);
+            require(field.keyPressed(juce::KeyPress(apply ? juce::KeyPress::returnKey : juce::KeyPress::escapeKey))
+                    && !field.isVisible() && slider.isVisible(), "Exact entry did not close");
+            check(apply ? expected : initial);
+        }
+    };
+    exercise("Input Drive", "inputDrive", "-3.5 dB", -3.5, "2.5", 2.5);
+    exercise("Auto-Adapt", "autoAdapt", "42 percent", 42, "71", 71);
+}
+
 void testUnpreparedPassthrough() {
     OptiLabCoreAudioProcessor processor;
     juce::MidiBuffer midi;
@@ -201,6 +257,7 @@ void testLiveAdaptSlider() {
 int main() {
     try {
         juce::ScopedJuceInitialiser_GUI gui;
+        testAccessibleEditor();
         testUnpreparedPassthrough();
         testStateRestoreQuantization();
         testLiveAdaptSlider();
